@@ -6,7 +6,12 @@
 ## OptionalDeps: Auctionator, BagSync, ForeverMail, Syndicator
 ## SavedVariables: AccountLinkDB
 
+libs\LibStub.lua
+libs\CallbackHandler-1.0.lua
+libs\LibDataBroker-1.1.lua
+
 AccountLink.lua
+Button.lua
 Game.lua
 Copy.lua
 Data.lua

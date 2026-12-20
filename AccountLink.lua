@@ -23,6 +23,8 @@ local db, data
 local report = {}
 
 local SECTIONS = { prices = "Auctionator prices", bagsync = "BagSync", baganator = "Baganator", mail = "ForeverMail" }
+local SECTION_ORDER = { "prices", "bagsync", "baganator", "mail" }
+ns.SECTIONS, ns.SECTION_ORDER = SECTIONS, SECTION_ORDER
 local function Off(section) return db.off[section] end
 
 local function Print(msg) print("|cff0cd29fAccountLink:|r " .. msg) end
@@ -230,19 +232,25 @@ end
 ---------------------------------------------------------------------------
 -- Start
 ---------------------------------------------------------------------------
-function ns.Report()
+-- { accounts, characters, saved, prices }, or a text that says why there's nothing
+function ns.Status()
     if not data then
-        Print(next(ns.data) and "this is a new character. Log out or /reload once so it's recognised."
-            or "no data yet. Run the helper (see the README in the AccountLink folder), then restart the game.")
-        return
+        return next(ns.data) and "This is a new character. Log out or /reload once so it's recognised."
+            or "No data yet. Run the helper (see the README in the AccountLink folder), then restart the game."
     end
-    if data.accounts == 0 then
-        Print("only one account found on this computer so far.")
+    if data.accounts == 0 then return "Only one account found on this computer so far." end
+    return { accounts = data.accounts, characters = report.characters, saved = data.saved, prices = report.prices }
+end
+
+function ns.Report()
+    local s = ns.Status()
+    if type(s) == "string" then
+        Print(s)
         return
     end
     local text = ("%d characters from %d other account%s, saved %s"):format(
-        report.characters, data.accounts, data.accounts == 1 and "" or "s", date("%d.%m %H:%M", data.saved))
-    if report.prices then text = text .. (", %d new or changed prices"):format(report.prices) end
+        s.characters, s.accounts, s.accounts == 1 and "" or "s", date("%d.%m %H:%M", s.saved))
+    if s.prices then text = text .. (", %d new or changed prices"):format(s.prices) end
     if report.priceError then text = text .. " |cffff5555(some prices couldn't be read)|r" end
     Print(text)
 end
@@ -273,6 +281,7 @@ local function CountCharacters()
 end
 
 function ns.Finished()
+    ns.UpdateButton()
     if not db.quiet then ns.Report() end
 end
 
@@ -308,7 +317,13 @@ ev:SetScript("OnEvent", function()
     end
     for _, name in ipairs({ "units", "characters", "off" }) do db[name] = db[name] or {} end
     Start()
+    ns.UpdateButton()
 end)
+
+function ns.Toggle(section)
+    db.off[section] = not db.off[section] or nil
+    Print(("%s: %s after the next /reload"):format(SECTIONS[section], db.off[section] and "off" or "on"))
+end
 
 SLASH_ACCOUNTLINK1 = "/alink"
 SLASH_ACCOUNTLINK2 = "/accountlink"
@@ -324,9 +339,10 @@ SlashCmdList.ACCOUNTLINK = function(msg)
         db.quiet = not db.quiet or nil
         Print(db.quiet and "no message at login any more" or "message at login is back")
     elseif SECTIONS[msg] then
-        db.off[msg] = not db.off[msg] or nil
-        Print(("%s: %s after the next /reload"):format(SECTIONS[msg], db.off[msg] and "off" or "on"))
+        ns.Toggle(msg)
+    elseif msg == "button" then
+        ns.ToggleButton()
     else
-        Print("/alink (status) | copy (another account's settings) | undo | quiet | prices | bagsync | baganator | mail (turn each on or off)")
+        Print("/alink (status) | copy (another account's settings) | undo | button (minimap) | quiet | prices | bagsync | baganator | mail (turn each on or off)")
     end
 end

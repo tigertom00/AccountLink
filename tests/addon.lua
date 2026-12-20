@@ -53,9 +53,13 @@ AccountLinkDB = { units = { ["Forever PvE"] = { ["Gone Girl"] = true } } }
 
 local function load()
     local ns = {}
+    ns.UpdateButton = function() end
     for i = 1, 2 do assert(loadfile(arg[i]))("AccountLink", ns) end
+    assert(type(ns.Status()) == "string")
     start()
     while #queue > 0 do table.remove(queue, 1)() end
+    local s = ns.Status()
+    assert(s.accounts == 1 and s.characters > 0 and s.prices, "status")
 end
 load()
 

@@ -35,6 +35,8 @@ On Windows and Linux the helper starts with your computer from then on. A new ac
 
 ## Using it
 
+There's a minimap button and a plugin for Titan Panel (and other LibDataBroker displays). Left-click copies settings, right-click has the options, and hovering shows how fresh the other accounts' data is.
+
 The game only saves and reads addon data on logout, login and `/reload`. So after a scan, or after moving items:
 
 1. `/reload` or log out on the account where you did it
@@ -46,6 +48,7 @@ The game only saves and reads addon data on logout, login and `/reload`. So afte
 | `/alink` | Show how fresh the other accounts' data is |
 | `/alink copy` | Copy addon settings, key bindings, macros and options from another account |
 | `/alink undo` | Undo the last copy |
+| `/alink button` | Hide or show the minimap button |
 | `/alink quiet` | Turn the message at login off or on |
 | `/alink prices`, `bagsync`, `baganator` or `mail` | Turn that part off or on for this account |
 
