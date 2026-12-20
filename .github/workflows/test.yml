@@ -11,10 +11,13 @@ jobs:
         python: ["3.8", "3.x"]
         exclude:
           - { os: macos-latest, python: "3.8" }
+          - { os: ubuntu-latest, python: "3.8" }
+        include:
+          - { os: ubuntu-24.04, python: "3.8" } # newer ones don't have it
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
       - if: runner.os == 'Linux'
