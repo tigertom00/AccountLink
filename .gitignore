@@ -1,0 +1,5 @@
+Data.lua
+Data.*.tmp
+Data/
+__pycache__/
+*.pyc

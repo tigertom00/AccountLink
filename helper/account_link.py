@@ -1,0 +1,750 @@
+#!/usr/bin/env python3
+"""AccountLink helper: shares addon data between the WoW accounts on this computer.
+
+It reads each account's saved addon files and writes what the others are missing
+into Data.lua in the AccountLink addon folder, which the game loads on every login
+and /reload. The saved files themselves are never changed, and nothing leaves this
+computer.
+
+  account_link.py install          start with the computer, and start now
+  account_link.py uninstall        undo that
+  account_link.py                  update once
+  account_link.py watch            keep updating until closed
+  account_link.py status           show the accounts it found
+  account_link.py ignore ACCOUNT   leave an account out ("include" brings it back)
+
+Needs Python 3.8 or later and nothing else.
+"""
+import argparse, json, os, re, struct, subprocess, sys, time
+from pathlib import Path
+
+ADDON_DIR = Path(__file__).resolve().parent.parent       # .../Interface/AddOns/AccountLink
+GAME = ADDON_DIR.parent.parent.parent                     # .../World of Warcraft/_forever_
+WATCHED = ("Auctionator", "ForeverMail", "BagSync", "Syndicator", "AccountLink")
+PRICE_VERSION = 8          # Auctionator's VERSION_KEY_SERIALIZED
+SYNDICATOR_VERSION = 2
+PART_SIZE = 5000           # items per packed block
+FOREVER = b"Forever "      # BagSync's realm names: "Forever PvE", ...
+POLL = 2.0                 # seconds between looks at the files
+SERVICE = "account-link.service"
+
+
+def state_dir():
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
+        return base / "AccountLink"
+    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "account-link"
+
+
+class Unexpected(Exception):
+    """The data isn't what this program knows. That addon is left out."""
+
+
+def log(msg):
+    if sys.stdout:                       # there is none when started in the background on Windows
+        print(msg, flush=True)
+    try:
+        path = state_dir() / "log.txt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size > 200000:
+            path.write_bytes(path.read_bytes()[-50000:])
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S  ") + msg + "\n")
+    except OSError:
+        pass
+
+
+def text(name):
+    return name.decode("utf-8", "replace")
+
+
+# --------------------------------------------------------------------------
+# Lua saved variables. Values keep their place in the file, so a character can be
+# passed on as the exact text the game wrote.
+# --------------------------------------------------------------------------
+class Table:
+    __slots__ = ("items",)
+
+    def __init__(self):
+        self.items = {}          # key -> (value, where the value starts, where it ends)
+
+    def get(self, key, default=None):
+        item = self.items.get(key)
+        return item[0] if item else default
+
+    def plain(self):
+        return {k: v[0].plain() if isinstance(v[0], Table) else v[0] for k, v in self.items.items()}
+
+
+SPACE = re.compile(rb"(?:\s+|--[^\n]*)*")
+STRING = re.compile(rb'"((?:[^"\\]|\\.)*)"', re.S)
+NUMBER = re.compile(rb"-?(?:0x[0-9a-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)")
+NAME = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*")
+ESCAPE = re.compile(rb"\\(\d{1,3}|.)", re.S)
+ESCAPES = {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"a": b"\a", b"b": b"\b", b"f": b"\f", b"v": b"\v"}
+PLAIN = re.compile(rb'[^ !#-\[\]-~]')
+
+
+def unescape(raw):
+    if b"\\" not in raw:
+        return raw
+    return ESCAPE.sub(lambda m: bytes([int(m[1])]) if m[1].isdigit() else ESCAPES.get(m[1], m[1]), raw)
+
+
+def quote(value):
+    """As plain ASCII, so it doesn't matter how the game reads an addon's files."""
+    return b'"' + PLAIN.sub(lambda m: b"\\%03d" % m[0][0], value) + b'"'
+
+
+def skip(d, p):
+    return SPACE.match(d, p).end()
+
+
+def parse_value(d, p):
+    c = d[p:p + 1]
+    if c == b'"':
+        m = STRING.match(d, p)
+        if not m:
+            raise Unexpected("unfinished text at byte %d" % p)
+        return unescape(m[1]), m.end()
+    if c == b"{":
+        table, index = Table(), 1
+        p = skip(d, p + 1)
+        while d[p:p + 1] != b"}":
+            if d[p:p + 1] == b"[":
+                key, p = parse_value(d, skip(d, p + 1))
+                p = skip(d, p)
+                if d[p:p + 1] != b"]":
+                    raise Unexpected("bad key at byte %d" % p)
+                p = skip(d, p + 1)
+                if d[p:p + 1] != b"=":
+                    raise Unexpected("missing = at byte %d" % p)
+                p = skip(d, p + 1)
+            else:
+                key, index = index, index + 1
+            at = p
+            value, p = parse_value(d, p)
+            if key in table.items:
+                raise Unexpected("%r is there twice" % key)
+            table.items[key] = (value, at, p)
+            p = skip(d, p)
+            if d[p:p + 1] in (b",", b";"):
+                p = skip(d, p + 1)
+            elif d[p:p + 1] != b"}":
+                raise Unexpected("cut off at byte %d" % p)
+        return table, p + 1
+    m = NUMBER.match(d, p)
+    if m:
+        text = m[0]
+        return (int(text, 0) if re.fullmatch(rb"-?(0x[0-9a-fA-F]+|\d+)", text) and not re.match(rb"-?0\d", text)
+                else float(text)), m.end()
+    m = NAME.match(d, p)
+    if m and m[0] in (b"true", b"false", b"nil"):
+        return {b"true": True, b"false": False, b"nil": None}[m[0]], m.end()
+    raise Unexpected("unknown value at byte %d" % p)
+
+
+def parse_file(d):
+    variables, p = {}, skip(d, 0)
+    while p < len(d):
+        m = NAME.match(d, p)
+        if not m:
+            raise Unexpected("unknown text at byte %d" % p)
+        p = skip(d, m.end())
+        if d[p:p + 1] != b"=":
+            raise Unexpected("missing = at byte %d" % p)
+        variables[m[0]], p = parse_value(d, skip(d, p + 1))
+        p = skip(d, p)
+    return variables
+
+
+def lua(value):
+    if isinstance(value, dict):
+        return b"{" + b"".join(b"[" + lua(k) + b"]=" + lua(v) + b"," for k, v in value.items()) + b"}"
+    if value is True or value is False:
+        return b"true" if value else b"false"
+    if isinstance(value, bytes):
+        return quote(value)
+    if isinstance(value, (int, float)):
+        return repr(value).encode()
+    raise Unexpected("can't write %r" % type(value))
+
+
+def need(value, kind, what):
+    if not isinstance(value, kind):
+        raise Unexpected("no %s" % what)
+    return value
+
+
+# --------------------------------------------------------------------------
+# CBOR, as far as Auctionator's prices use it. Texts are byte strings.
+# --------------------------------------------------------------------------
+def cbor_load(d):
+    size = len(d)
+
+    def read(p):
+        if p >= size:
+            raise Unexpected("price data is cut off")
+        b = d[p]
+        major, n = b >> 5, b & 31
+        p += 1
+        if major == 7:
+            if n in (20, 21, 22):
+                return {20: False, 21: True, 22: None}[n], p
+            width, fmt = {25: (2, ">e"), 26: (4, ">f"), 27: (8, ">d")}.get(n, (0, None))
+            if not fmt:
+                raise Unexpected("unknown price data")
+            return struct.unpack(fmt, d[p:p + width])[0], p + width
+        if 24 <= n <= 27:
+            width = 1 << (n - 24)
+            n, p = int.from_bytes(d[p:p + width], "big"), p + width
+        elif n > 27:
+            raise Unexpected("unknown price data")
+        if major == 0:
+            return n, p
+        if major == 1:
+            return -1 - n, p
+        if major == 2:
+            if p + n > size:
+                raise Unexpected("price data is cut off")
+            return d[p:p + n], p + n
+        if major == 4:
+            out = []
+            for _ in range(n):
+                v, p = read(p)
+                out.append(v)
+            return out, p
+        if major == 5:
+            out = {}
+            for _ in range(n):
+                k, p = read(p)
+                out[k], p = read(p)
+            return out, p
+        raise Unexpected("unknown price data")
+
+    value, end = read(0)
+    if end != size:
+        raise Unexpected("extra bytes after the price data")
+    return value
+
+
+def cbor_head(major, n):
+    if n < 24:
+        return bytes([major << 5 | n])
+    for code, width in ((24, 1), (25, 2), (26, 4), (27, 8)):
+        if n < 1 << (8 * width):
+            return bytes([major << 5 | code]) + n.to_bytes(width, "big")
+    raise Unexpected("number too large")
+
+
+def cbor_dump(value):
+    out = []
+
+    def write(v):
+        if v is True or v is False or v is None:
+            out.append({True: b"\xf5", False: b"\xf4", None: b"\xf6"}[v])
+        elif isinstance(v, int):
+            out.append(cbor_head(0, v) if v >= 0 else cbor_head(1, -1 - v))
+        elif isinstance(v, float):
+            out.append(b"\xfb" + struct.pack(">d", v))
+        elif isinstance(v, bytes):
+            out.append(cbor_head(2, len(v)) + v)
+        elif isinstance(v, dict) and v:
+            out.append(cbor_head(5, len(v)))
+            for k, x in v.items():
+                write(k)
+                write(x)
+        elif not v:
+            out.append(b"\x80")      # Lua can't tell an empty list from an empty map; the game writes a list
+        else:
+            out.append(cbor_head(4, len(v)))
+            for x in v:
+                write(x)
+
+    write(value)
+    return b"".join(out)
+
+
+# --------------------------------------------------------------------------
+# Auctionator
+# --------------------------------------------------------------------------
+def days(item, field):
+    value = item.get(field) or {}
+    return need(value, dict, "price history")
+
+
+def merge_item(newer, older):
+    """Both accounts' view of one item. `newer` wins where the last scan was the same day."""
+    out = dict(older)
+    out.update(newer)
+    high, low, available = {}, {}, dict(days(older, b"a"))
+    for day, n in days(newer, b"a").items():
+        available[day] = max(n, available.get(day, n))
+    for item in (older, newer):
+        h, l = days(item, b"h"), days(item, b"l")
+        for day, price in h.items():
+            high[day] = max(price, high.get(day, price))
+            lowest = l.get(day, price)
+            low[day] = min(lowest, low.get(day, lowest))
+        for day, price in l.items():
+            if day not in h:
+                low[day] = min(price, low.get(day, price))
+    out[b"h"] = high
+    out[b"l"] = {day: price for day, price in low.items() if day not in high or price < high[day]}
+    if b"a" in newer or b"a" in older:
+        out[b"a"] = available
+
+    def last(item):
+        return max((int(d) for d in days(item, b"h")), default=-1)
+    out[b"m"] = (older if last(older) > last(newer) else newer).get(b"m")
+    return out
+
+
+def same(a, b):
+    """Equal, with an empty list and an empty map being the same thing."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same(v, b[k]) for k, v in a.items())
+    if isinstance(a, (dict, list)) and isinstance(b, (dict, list)) and not a and not b:
+        return True
+    return type(a) == type(b) and a == b
+
+
+def load_prices(variables):
+    """Every auction house this account has prices for: realm -> item -> data"""
+    db = variables.get(b"AUCTIONATOR_PRICE_DATABASE")
+    if db is None:
+        return {}
+    if need(db, Table, "price database").get(b"__dbversion") != PRICE_VERSION:
+        raise Unexpected("new price format (version %r)" % db.get(b"__dbversion"))
+    out = {}
+    for name, entry in db.items.items():
+        realm = entry[0]
+        if not isinstance(realm, Table) or realm.get(b"serialized") is not True:
+            continue                     # the version, or prices from an old Auctionator
+        items, n = {}, 1
+        while n in realm.items:
+            items.update(need(cbor_load(need(realm.get(n), bytes, "price block")), dict, "price block"))
+            n += 1
+        out[name] = items
+    return out
+
+
+def changes(theirs, ours):
+    """Their items that would change something on our side."""
+    out = {}
+    for key, value in theirs.items():
+        if isinstance(value, dict):
+            mine = ours.get(key)
+            if not isinstance(mine, dict) or not same(merge_item(value, mine), mine):
+                out[key] = value
+    return out
+
+
+def packed(items):
+    items = list(items.items())
+    parts = [quote(cbor_dump(dict(items[i:i + PART_SIZE]))) for i in range(0, len(items), PART_SIZE)]
+    return b"{" + b",\n".join(parts) + b"}"
+
+
+# --------------------------------------------------------------------------
+# Accounts and their characters. The game keeps a folder per character,
+# Account/<account>/<server>/First-Last, which tells who plays whom. That matters
+# because an account's files also hold what AccountLink brought in from the others.
+# --------------------------------------------------------------------------
+class Account:
+    def __init__(self, folder):
+        self.name, self.saved = folder.name, folder / "SavedVariables"
+        self.characters = set()
+        for server in folder.iterdir():
+            if server.is_dir() and server.name != "SavedVariables":
+                self.characters.update(p.name for p in server.iterdir() if p.is_dir())
+
+    def path(self, addon):
+        return self.saved / (addon + ".lua")
+
+    def signature(self, addon):
+        try:
+            st = self.path(addon).stat()
+            return st.st_mtime_ns, st.st_size
+        except FileNotFoundError:
+            # The game renames the old file to .bak before it writes the new one
+            return "saving" if self.path(addon).with_suffix(".lua.bak").exists() else None
+
+
+def ignored():
+    try:
+        return set(json.loads((state_dir() / "config.json").read_text("utf-8"))["ignore"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+
+
+def find_accounts(everything=False):
+    skip = set() if everything else ignored()
+    root, found = GAME / "WTF" / "Account", []
+    if root.is_dir():
+        for folder in sorted(root.iterdir()):
+            if (folder / "SavedVariables").is_dir() and folder.name not in skip:
+                account = Account(folder)
+                if account.characters:
+                    found.append(account)
+    return found
+
+
+def owner(name, accounts):
+    """The account that plays this character, or None if that isn't certain."""
+    name = text(name)
+    found = [a for a in accounts if name.replace(" ", "-") in a.characters]
+    if not found and " " not in name:    # older versions of addons saved the first name only
+        found = [a for a in accounts if any(c.split("-")[0] == name for c in a.characters)]
+    return found[0] if len(found) == 1 else None
+
+
+def ruleset(value):
+    """One spelling for "Forever RP-PvP" (BagSync), "RPPvP" (Syndicator), "hardcore" (ForeverMail)"""
+    if not isinstance(value, bytes) or not value:
+        return None
+    value = value.lower().replace(b"forever ", b"").replace(b"-", b"").replace(b" ", b"")
+    return {b"hardcore": b"hc"}.get(value, value)
+
+
+# --------------------------------------------------------------------------
+# What one account has to offer the others
+# --------------------------------------------------------------------------
+class Saved:
+    """One account's file of one addon. No file or no data means the addon isn't used."""
+
+    def __init__(self, account, addon):
+        self.data, self.vars = b"", {}
+        if account.path(addon).exists():
+            self.data = account.path(addon).read_bytes()
+            self.vars = parse_file(self.data)
+
+    def slice(self, entry):
+        return self.data[entry[1]:entry[2]]
+
+
+def bagsync_units(account, saved, accounts):
+    db = saved.vars.get(b"BagSyncDB")
+    if db is None:
+        return {}
+    out = {}
+    for realm, entry in need(db, Table, "BagSync data").items.items():
+        if isinstance(realm, bytes) and realm.startswith(FOREVER) and isinstance(entry[0], Table):
+            units = {name: unit for name, unit in entry[0].items.items()
+                     if isinstance(name, bytes) and isinstance(unit[0], Table)
+                     and "\u00a9".encode() not in name and owner(name, accounts) is account}
+            if units:
+                out[realm] = units
+    # A bare first name is old data once the character is there under the full name
+    full = {name.split(b" ")[0] for units in out.values() for name in units if b" " in name}
+    for units in out.values():
+        for name in [n for n in units if n in full]:
+            del units[name]
+    return {realm: units for realm, units in out.items() if units}
+
+
+def syndicator_characters(account, saved, accounts):
+    data = saved.vars.get(b"SYNDICATOR_DATA")
+    if data is None:
+        return {}
+    if need(data, Table, "Syndicator data").get(b"Version") != SYNDICATOR_VERSION:
+        raise Unexpected("new format (version %r)" % data.get(b"Version"))
+    out = {}
+    for key, entry in need(data.get(b"Characters"), Table, "characters").items.items():
+        details = need(need(entry[0], Table, "character").get(b"details"), Table, "character details")
+        name, realm = details.get(b"character"), details.get(b"realmNormalized")
+        # Characters from the beta have no realm, or one called ClassicBeta...
+        if isinstance(name, bytes) and realm and not realm.startswith(b"ClassicBeta") \
+                and owner(name, accounts) is account:
+            out[key] = entry
+    return out
+
+
+def mail_characters(account, saved, accounts):
+    db = saved.vars.get(b"ForeverMailDB")
+    profile = db.get(b"profile") if isinstance(db, Table) else None
+    if not isinstance(profile, Table):
+        return {}
+
+    def plain(key):
+        value = profile.get(key)
+        return value.plain() if isinstance(value, Table) else {}
+    info, names = plain(b"knownCharacterInfo"), set(plain(b"knownCharacters"))
+    for group in plain(b"knownCharactersByRuleset").values():
+        names.update(group or {})
+    return {n: info.get(n) or {} for n in names if isinstance(n, bytes) and owner(n, accounts) is account}
+
+
+def last_scan(saved):
+    db = saved.vars.get(b"AccountLinkDB")
+    value = db.get(b"scanned") if isinstance(db, Table) else 0
+    return int(value) if isinstance(value, (int, float)) else 0
+
+
+def table(entries):
+    return b"{\n" + b"".join(b"[" + quote(k) + b"] = " + v + b",\n" for k, v in entries) + b"}"
+
+
+READERS = {
+    "Auctionator": lambda account, saved, accounts: load_prices(saved.vars),
+    "BagSync": bagsync_units, "Syndicator": syndicator_characters, "ForeverMail": mail_characters,
+}
+
+
+def build(accounts):
+    """The contents of Data.lua, what to say about it, and the problems"""
+    saved, offers, errors = {}, {}, {}
+    for account in accounts:
+        for addon in WATCHED:
+            try:
+                saved[account, addon] = Saved(account, addon)
+                if addon in READERS:
+                    offers[account, addon] = READERS[addon](account, saved[account, addon], accounts)
+            except (Unexpected, OSError, RecursionError, AttributeError, TypeError, ValueError) as e:
+                errors[addon] = "%s: %s" % (account.name, e)
+    errors.pop("AccountLink", None)      # only used to settle ties
+    scans = {a: last_scan(saved[a, "AccountLink"]) if (a, "AccountLink") in saved else 0 for a in accounts}
+
+    blocks, notes = [], []
+    for target in accounts:
+        others = sorted((a for a in accounts if a is not target), key=lambda a: scans[a])
+        stamps = [s[0] for a in others for s in (a.signature(x) for x in WATCHED) if isinstance(s, tuple)]
+        fields = [
+            (b"accounts", b"%d" % len(others)), (b"saved", b"%d" % (max(stamps, default=0) // 10 ** 9)),
+            (b"scanned", b"%d" % max((scans[a] for a in others), default=0)),
+            (b"mine", table((c.encode("utf-8"), b"true") for c in sorted(target.characters))),
+        ]
+        note = []
+        if "Auctionator" not in errors:
+            realms, count = {}, 0
+            for other in others:         # the last one to scan has the final word
+                for realm, items in offers[other, "Auctionator"].items():
+                    known = realms.setdefault(realm, {})
+                    for key, value in items.items():
+                        old = known.get(key)
+                        known[key] = merge_item(value, old) if isinstance(value, dict) and isinstance(old, dict) else value
+            out = []
+            for realm, items in sorted(realms.items()):
+                new = changes(items, offers[target, "Auctionator"].get(realm, {}))
+                count += len(new)
+                if new:
+                    out.append((realm, packed(new)))
+            fields.append((b"prices", table(out)))
+            note.append("%d prices" % count)
+        rulesets = {}
+        if "Syndicator" not in errors:
+            out = []
+            for other in others:
+                for key, entry in sorted(offers[other, "Syndicator"].items()):
+                    out.append((key, saved[other, "Syndicator"].slice(entry)))
+                    details = entry[0].get(b"details")
+                    rulesets[details.get(b"character")] = ruleset(details.get(b"realmNormalized"))
+            fields.append((b"syndicator", table(out)))
+            note.append("%d characters for Baganator" % len(out))
+        if "BagSync" not in errors:
+            realms, count = {}, 0
+            for other in others:
+                for realm, units in offers[other, "BagSync"].items():
+                    for name, entry in sorted(units.items()):
+                        realms.setdefault(realm, []).append((name, saved[other, "BagSync"].slice(entry)))
+                        rulesets[name] = ruleset(realm)
+                        count += 1
+            fields.append((b"bagsync", table((r, table(u)) for r, u in sorted(realms.items()))))
+            note.append("%d for BagSync" % count)
+        if "ForeverMail" not in errors:
+            out = []
+            for other in others:
+                for name, info in sorted(offers[other, "ForeverMail"].items()):
+                    entry = {k: v for k, v in info.items() if k in (b"level", b"className", b"classFile", b"classID", b"faction")}
+                    where = rulesets.get(name) or ruleset(info.get(b"rulesetKey"))
+                    out.append((name, lua({b"ruleset": where, b"info": entry} if where else {b"info": entry})))
+            fields.append((b"mail", table(out)))
+            note.append("%d for ForeverMail" % len(out))
+        blocks.append((target.name.encode("utf-8"), table(fields)))
+        notes.append("%s gets %s" % (target.name, ", ".join(note)))
+
+    body = table(blocks)
+    parse_value(body, 0)                 # the game has to be able to read this
+    return b"-- Written by account_link.py. Holds your characters and items: don't share it.\n" \
+           b"local _, ns = ...\nns.data = " + body + b"\n", notes, errors
+
+
+# --------------------------------------------------------------------------
+# Running
+# --------------------------------------------------------------------------
+def signatures():
+    return {(a.name, addon): a.signature(addon) for a in find_accounts() for addon in WATCHED}
+
+
+def settle(limit=30):
+    """Wait until the game has finished writing."""
+    last = signatures()
+    since = end = time.monotonic()
+    while time.monotonic() - since < 1.0 and time.monotonic() - end < limit:
+        time.sleep(0.25)
+        now = signatures()
+        if now != last or "saving" in now.values():
+            last, since = now, time.monotonic()
+    return last
+
+
+def write(path, data):
+    if path.exists() and path.read_bytes() == data:
+        return False
+    tmp = path.with_name("Data.%d.tmp" % os.getpid())
+    try:
+        tmp.write_bytes(data)
+        for attempt in range(20):
+            try:
+                os.replace(tmp, path)    # the game sees the old file or the new one, never half of it
+                return True
+            except PermissionError:      # Windows: the game is reading it
+                if attempt == 19:
+                    raise
+                time.sleep(0.25)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def update():
+    """Bring Data.lua up to date."""
+    for _ in range(5):
+        before = settle()
+        data, notes, errors = build(find_accounts())
+        if signatures() == before:       # otherwise the game saved again meanwhile
+            break
+    if write(ADDON_DIR / "Data.lua", data):
+        for note in notes:
+            log(note)
+        if len(notes) < 2:
+            log("Found %d account(s) in %s; there's nothing to share until there are two." % (len(notes), GAME))
+    for addon, error in errors.items():
+        log("%s was left out. %s" % (addon, error))
+
+
+def watch():
+    log("Watching %s" % GAME)
+    done = None
+    while True:
+        try:
+            if signatures() != done or not (ADDON_DIR / "Data.lua").exists():
+                done = settle()
+                # In a process of its own, so this one stays small in between
+                subprocess.run([sys.executable, str(Path(__file__).resolve()), "update"],
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except OSError as e:             # a drive that's gone, a file in use: try again later
+            log("Trying again: %s" % e)
+            time.sleep(15)
+        time.sleep(POLL)
+
+
+def startup_script():
+    return Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Startup/AccountLink.vbs"
+
+
+def unit_file():
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd/user" / SERVICE
+
+
+def unit_text():
+    def arg(value):
+        value = str(value).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
+        return '"%s"' % value
+    return ("[Unit]\nDescription=AccountLink: share addon data between WoW accounts\nStartLimitIntervalSec=0\n\n"
+            "[Service]\nExecStart=%s %s watch\nRestart=on-failure\nRestartSec=30\nNice=5\n\n"
+            "[Install]\nWantedBy=default.target\n" % (arg(sys.executable), arg(Path(__file__).resolve())))
+
+
+def startup_text():
+    python = Path(sys.executable)
+    if python.with_name("pythonw.exe").exists():
+        python = python.with_name("pythonw.exe")     # no console window
+    return 'CreateObject("WScript.Shell").Run """%s"" ""%s"" watch", 0, False\r\n' % (python, Path(__file__).resolve())
+
+
+def install():
+    if not (GAME / "WTF").is_dir():
+        log("There's no WTF folder in %s. Is AccountLink in Interface/AddOns of the game?" % GAME)
+        return 1
+    update()
+    if os.name == "nt":
+        stop_windows()
+        startup_script().write_text(startup_text(), encoding="utf-16")
+        subprocess.Popen(["wscript.exe", str(startup_script())])
+    elif sys.platform.startswith("linux"):
+        unit_file().parent.mkdir(parents=True, exist_ok=True)
+        unit_file().write_text(unit_text(), encoding="utf-8")
+        for command in (["daemon-reload"], ["enable", SERVICE], ["restart", SERVICE]):
+            subprocess.run(["systemctl", "--user"] + command, check=True)
+    else:
+        log("Data.lua is up to date, but starting by itself only works on Windows and Linux. "
+            "Keep this running while you play:  python3 \"%s\" watch" % Path(__file__).resolve())
+        return 0
+    log("Installed. It runs in the background from now on.")
+    return 0
+
+
+def stop_windows():
+    """End a running copy of this script, and nothing else."""
+    query = ("Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and $_.CommandLine -like "
+             "'*account_link.py*watch*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }")
+    subprocess.run(["powershell", "-NoProfile", "-Command", query], check=False)
+
+
+def uninstall():
+    if os.name == "nt":
+        stop_windows()
+        if startup_script().exists():
+            startup_script().unlink()
+    elif unit_file().exists():
+        subprocess.run(["systemctl", "--user", "disable", "--now", SERVICE], check=False)
+        unit_file().unlink()
+        subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
+    log("It no longer starts by itself. To remove everything, delete the AccountLink addon folder.")
+    return 0
+
+
+def status():
+    skip = ignored()
+    print("Game: %s" % GAME)
+    for account in find_accounts(everything=True):
+        names = ", ".join(sorted(c.replace("-", " ", 1) for c in account.characters))
+        print("%s%s: %s" % (account.name, " (ignored)" if account.name in skip else "", names))
+    data = ADDON_DIR / "Data.lua"
+    print("Data.lua: " + (time.strftime("%Y-%m-%d %H:%M", time.localtime(data.stat().st_mtime)) if data.exists() else "not written yet"))
+    print("Log: %s" % (state_dir() / "log.txt"))
+    return 0
+
+
+def set_ignored(name, on):
+    if on and name not in [a.name for a in find_accounts(everything=True)]:
+        print("There's no account called %s. See: account_link.py status" % name)
+        return 1
+    names = ignored() | {name} if on else ignored() - {name}
+    state_dir().mkdir(parents=True, exist_ok=True)
+    (state_dir() / "config.json").write_text(json.dumps({"ignore": sorted(names)}, indent=1), "utf-8")
+    update()
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", nargs="?", default="update",
+                        choices=("update", "watch", "install", "uninstall", "status", "ignore", "include"))
+    parser.add_argument("account", nargs="?")
+    args = parser.parse_args()
+    if args.command in ("ignore", "include"):
+        if not args.account:
+            parser.error("which account?")
+        return set_ignored(args.account, args.command == "ignore")
+    commands = {"update": update, "watch": watch, "install": install, "uninstall": uninstall, "status": status}
+    try:
+        result = commands[args.command]()
+        return result if isinstance(result, int) else 0
+    except KeyboardInterrupt:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,177 @@
+"""Runs the helper on a made-up game folder with three accounts, and, where luajit
+is installed, loads the result into the addon (tests/addon.lua)."""
+import os, shutil, subprocess, sys, tempfile, time, unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "helper"))
+import account_link as al
+
+
+def item(price, day, low=None, seen=1):
+    d = b"%d" % day
+    return {b"m": price, b"h": {d: price}, b"l": {d: low} if low else {}, b"a": {d: seen}}
+
+
+def auctionator(realms):
+    out = b'AUCTIONATOR_PRICE_DATABASE = {\r\n["__dbversion"] = 8,\r\n["PvP"] = "old",\r\n'
+    for realm, items in realms.items():
+        out += b'["%s"] = {\r\n%s,\r\n["serialized"] = true,\r\n},\r\n' % (realm, al.quote(al.cbor_dump(items)))
+    return out + b"}\r\n"
+
+
+def bagsync(realm, units):
+    body = b"".join(b'["%s"] = {\r\n["guid"] = "g-%s",\r\n["money"] = %d,\r\n["bag"] = {\r\n{\r\n"148;2",\r\n},\r\n},\r\n},\r\n'
+                    % (n.encode(), n.encode(), m) for n, m in units.items())
+    return b'BagSyncDB = {\r\n["options\xc2\xa7"] = {\r\n},\r\n["%s"] = {\r\n["Guild\xc2\xa9"] = {\r\n},\r\n%s},\r\n}\r\n' % (realm, body)
+
+
+def syndicator(realm, units):
+    body = b"".join(b'["%s-%s"] = {\r\n["money"] = %d,\r\n["details"] = {\r\n["character"] = "%s",\r\n["realmNormalized"] = "%s",\r\n["show"] = {\r\n["gold"] = true,\r\n},\r\n},\r\n},\r\n'
+                    % (n.encode(), realm, m, n.encode(), realm) for n, m in units.items())
+    return b'SYNDICATOR_DATA = {\r\n["Version"] = 2,\r\n["Characters"] = {\r\n%s},\r\n}\r\n' % body
+
+
+def mail(names):
+    body = b"".join(b'["%s"] = true,\r\n' % n.encode() for n in names)
+    return b'ForeverMailDB = {\r\n["profile"] = {\r\n["knownCharacters"] = {\r\n%s},\r\n},\r\n}\r\n' % body
+
+
+class HelperTest(unittest.TestCase):
+    def setUp(self):
+        # Spaces, # and non-English letters, as found in real paths
+        self.root = Path(tempfile.mkdtemp(prefix="link tøst #"))
+        self.addon = self.root / "Interface/AddOns/AccountLink"
+        self.addon.mkdir(parents=True)
+        al.ADDON_DIR, al.GAME = self.addon, self.root
+        os.environ["XDG_STATE_HOME"] = os.environ["LOCALAPPDATA"] = str(self.root / "state")
+        self.account("ONE", ["Ann-Archer", "Bo-Bank"])
+        self.account("2#1", ["Cat-Caster", "Dän-Druid"])
+        (self.root / "WTF/Account/SavedVariables").mkdir()          # the game has this one too
+        self.save("ONE", "Auctionator", auctionator({b"PvE Alliance": {b"1": item(100, 10), b"2": item(50, 12, 40), b"suffixes": True}}))
+        self.save("2#1", "Auctionator", auctionator({b"PvE Alliance": {b"1": item(90, 11), b"3": item(7, 9)}}))
+        # ONE still holds an old copy of Cat, brought in earlier
+        self.save("ONE", "BagSync", bagsync(b"Forever PvE", {"Ann Archer": 1, "Bo Bank": 2, "Cat Caster": 999}))
+        self.save("2#1", "BagSync", bagsync(b"Forever PvE", {"Cat Caster": 3, "Dän": 4}))
+        self.save("ONE", "Syndicator", syndicator(b"PvE", {"Ann Archer": 1, "Bo Bank": 2}))
+        self.save("2#1", "Syndicator", syndicator(b"PvE", {"Cat Caster": 3, "Dän Druid": 4}))
+        self.save("ONE", "ForeverMail", mail(["Ann Archer", "Bo Bank"]))
+        self.save("2#1", "ForeverMail", mail(["Cat Caster", "Dän Druid"]))
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def account(self, name, characters):
+        (self.root / "WTF/Account" / name / "SavedVariables").mkdir(parents=True)
+        for c in characters:
+            (self.root / "WTF/Account" / name / "93" / c).mkdir(parents=True)
+
+    def save(self, account, addon, data):
+        (self.root / "WTF/Account" / account / "SavedVariables" / (addon + ".lua")).write_bytes(data)
+
+    def result(self):
+        al.update()
+        data = (self.addon / "Data.lua").read_bytes()
+        self.assertTrue(all(b < 128 for b in data.replace("ä".encode(), b"")))
+        return al.parse_value(data, data.index(b"{"))[0].plain()
+
+    def prices(self, block, realm=b"PvE Alliance"):
+        out = {}
+        for part in block[b"prices"].get(realm, {}).values():
+            out.update(al.cbor_load(part))
+        return out
+
+    def test_two_accounts(self):
+        data = self.result()
+        self.assertEqual(set(data), {b"ONE", b"2#1"})
+        one, two = data[b"ONE"], data[b"2#1"]
+        self.assertEqual(set(self.prices(one)), {b"1", b"3"})
+        self.assertEqual(set(self.prices(two)), {b"1", b"2"})
+        self.assertEqual(one[b"bagsync"][b"Forever PvE"][b"Cat Caster"][b"money"], 3)
+        self.assertEqual(set(two[b"bagsync"][b"Forever PvE"]), {b"Ann Archer", b"Bo Bank"})   # not its own Cat back
+        self.assertEqual(set(one[b"syndicator"]), {b"Cat Caster-PvE", "Dän Druid-PvE".encode()})
+        self.assertEqual(one[b"mail"][b"Cat Caster"][b"ruleset"], b"pve")
+        self.assertIn("Dän-Druid".encode(), two[b"mine"])
+        stamp = (self.addon / "Data.lua").stat().st_mtime_ns
+        al.update()
+        self.assertEqual(stamp, (self.addon / "Data.lua").stat().st_mtime_ns)
+
+    def test_third_account_joins(self):
+        self.account("THREE", ["Eve-Elf"])
+        self.save("THREE", "BagSync", bagsync(b"Forever Hardcore", {"Eve Elf": 5}))
+        self.save("THREE", "Auctionator", auctionator({b"PvE Alliance": {b"1": item(80, 12), b"4": item(1, 1)}, b"HC Horde": {b"9": item(9, 9)}}))
+        self.save("THREE", "ForeverMail", mail(["Eve Elf"]))
+        data = self.result()
+        one, three = data[b"ONE"], data[b"THREE"]
+        self.assertEqual(one[b"accounts"], 2)
+        self.assertEqual(self.prices(one)[b"1"][b"m"], 80)                     # the newest of the others
+        self.assertEqual(set(self.prices(one)[b"1"][b"h"]), {b"11", b"12"})    # with both their days
+        self.assertEqual(set(self.prices(one, b"HC Horde")), {b"9"})
+        self.assertEqual(set(self.prices(three)), {b"1", b"2", b"3"})
+        self.assertEqual(set(one[b"bagsync"]), {b"Forever PvE", b"Forever Hardcore"})
+        self.assertEqual(one[b"mail"][b"Eve Elf"][b"ruleset"], b"hc")
+        self.assertEqual(len(three[b"bagsync"][b"Forever PvE"]), 4)
+
+    def test_ignored_account(self):
+        al.set_ignored("2#1", True)
+        self.assertEqual(set(self.result()), {b"ONE"})
+        al.set_ignored("2#1", False)
+        self.assertEqual(len(self.result()), 2)
+
+    def test_damaged_or_new_format_is_left_out(self):
+        self.save("ONE", "BagSync", bagsync(b"Forever PvE", {"Ann Archer": 1})[:60])
+        self.save("2#1", "Auctionator", b'AUCTIONATOR_PRICE_DATABASE = {\r\n["__dbversion"] = 99,\r\n}\r\n')
+        for block in self.result().values():
+            self.assertNotIn(b"bagsync", block)
+            self.assertNotIn(b"prices", block)
+            self.assertIn(b"syndicator", block)
+
+    def test_missing_addons_are_fine(self):
+        for account in ("ONE", "2#1"):
+            for addon in ("Auctionator", "Syndicator", "ForeverMail"):
+                (self.root / "WTF/Account" / account / "SavedVariables" / (addon + ".lua")).unlink()
+        block = self.result()[b"ONE"]
+        self.assertEqual((block[b"prices"], block[b"syndicator"], block[b"mail"]), ({}, {}, {}))
+        self.assertEqual(len(block[b"bagsync"][b"Forever PvE"]), 2)
+
+    def test_bytes_survive(self):
+        every = bytes(range(256))
+        self.assertEqual(al.parse_value(al.quote(every), 0)[0], every)
+        for value in (0, 23, 24, 255, 256, 65536, 2 ** 32, -1, -500, 1.5, True, False, every * 300, {b"a": [1, {b"b": 2}]}):
+            self.assertEqual(al.cbor_load(al.cbor_dump(value)), value)
+
+    def test_startup_files(self):
+        self.assertIn("watch", al.startup_text())
+        self.assertIn("ExecStart=", al.unit_text())
+
+    def test_watch_notices_a_save(self):
+        script = self.addon / "helper/account_link.py"
+        shutil.copytree(REPO / "helper", script.parent)
+        process = subprocess.Popen([sys.executable, str(script), "watch"], stdout=subprocess.DEVNULL)
+        try:
+            self.wait(lambda: (self.addon / "Data.lua").exists())
+            bags = self.root / "WTF/Account/2#1/SavedVariables/BagSync.lua"
+            os.replace(bags, bags.with_suffix(".lua.bak"))                     # as the game does it
+            time.sleep(0.5)
+            self.save("2#1", "BagSync", bagsync(b"Forever PvE", {"Cat Caster": 777}))
+            self.wait(lambda: b"777" in (self.addon / "Data.lua").read_bytes())
+        finally:
+            process.kill()
+            process.wait()
+
+    def wait(self, check):
+        end = time.monotonic() + 30
+        while not check():
+            self.assertLess(time.monotonic(), end, "nothing happened")
+            time.sleep(0.2)
+
+    @unittest.skipUnless(shutil.which("luajit"), "luajit isn't installed")
+    def test_addon_takes_it(self):
+        al.update()
+        out = subprocess.run(["luajit", str(REPO / "tests/addon.lua"), str(REPO / "AccountLink.lua"), str(self.addon / "Data.lua")],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(out.returncode, 0, out.stdout.decode("utf-8", "replace"))
+
+
+if __name__ == "__main__":
+    unittest.main()

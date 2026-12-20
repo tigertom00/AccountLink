@@ -1,0 +1,64 @@
+# AccountLink
+
+Play on more than one account? AccountLink shares addon data between all the accounts you use on the same computer, for **World of Warcraft: Forever** (interface `16001`).
+
+| Addon | What you get on every account |
+|---|---|
+| Auctionator | Auction prices from all your accounts: scan on one, use them on all |
+| Baganator (Syndicator) | Items and gold of your characters on the other accounts |
+| BagSync | The same, for BagSync |
+| ForeverMail | Those characters in **My Characters** and as suggestions while you type |
+
+Use any of them; the ones you don't have are skipped. It works with any number of accounts, also when they're online at the same time.
+
+## How it works
+
+Addons can't read another account's files, so AccountLink has two parts:
+
+- a small **helper** that runs on your computer, outside the game. When the game saves, it reads your accounts' addon files and writes what each account is missing to `Data.lua` in this folder.
+- the **addon**, which brings that in on every login and `/reload`.
+
+The helper never changes your saved files, doesn't touch the game while it runs, and sends nothing over the internet.
+
+## Installation
+
+Close the game first. It only finds new addons when it starts.
+
+1. Download this repository and put it in `World of Warcraft/_forever_/Interface/AddOns/`. The folder has to be called `AccountLink`, not `AccountLink-main`.
+2. Start the helper:
+   - **Windows:** install [Python](https://www.python.org/downloads/), then double-click `Install on Windows.bat` in the `helper` folder.
+   - **Linux:** run `python3 helper/account_link.py install`. It needs systemd.
+   - **Mac:** run `python3 helper/account_link.py watch` and leave it open while you play.
+3. Start the game and make sure AccountLink is enabled on every account.
+
+On Windows and Linux the helper starts with your computer from then on. A new account joins by itself after one of its characters has logged out once.
+
+## Using it
+
+The game only saves and reads addon data on logout, login and `/reload`. So after a scan, or after moving items:
+
+1. `/reload` or log out on the account where you did it
+2. Wait about 10 seconds
+3. `/reload` or log in on the other account
+
+| Command | Effect |
+|---|---|
+| `/alink` | Show how fresh the other accounts' data is |
+| `/alink quiet` | Turn the message at login off or on |
+| `/alink prices`, `bagsync`, `baganator` or `mail` | Turn that part off or on for this account |
+
+## Good to know
+
+- Items and gold are as of each character's last logout or `/reload`.
+- BagSync and Baganator both list items in tooltips, so with both you see everything twice. Turn tooltips off in one of them.
+- Sharing the computer with somebody else? Leave their account out with `python helper/account_link.py ignore ACCOUNT`. Use `status` to see the account names, and `include` to undo it.
+- `Data.lua` holds your account names, characters and items. Don't pass it on.
+- When one of the other addons changes the way it saves data, that part is left out until AccountLink is updated. The log says so; `status` shows where it is.
+
+## Removing it
+
+Run `Uninstall on Windows.bat`, or `python3 helper/account_link.py uninstall`, and delete the folder. Characters already brought in stay in BagSync and Baganator, unless you first turn those parts off with `/alink bagsync` and `/alink baganator` and then `/reload`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
