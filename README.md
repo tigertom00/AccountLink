@@ -18,7 +18,7 @@ Addons can't read another account's files, so AccountLink has two parts:
 - a small **helper** that runs on your computer, outside the game. When the game saves, it reads your accounts' addon files and writes what each account is missing to `Data.lua` in this folder.
 - the **addon**, which brings that in on every login and `/reload`.
 
-The helper never changes your saved files, doesn't touch the game while it runs, and sends nothing over the internet.
+The helper also prepares the settings for `/alink copy`. It never changes your saved files, doesn't touch the game while it runs, and sends nothing over the internet.
 
 ## Installation
 
@@ -38,26 +38,39 @@ On Windows and Linux the helper starts with your computer from then on. A new ac
 The game only saves and reads addon data on logout, login and `/reload`. So after a scan, or after moving items:
 
 1. `/reload` or log out on the account where you did it
-2. Wait about 10 seconds
+2. Wait about 15 seconds
 3. `/reload` or log in on the other account
 
 | Command | Effect |
 |---|---|
 | `/alink` | Show how fresh the other accounts' data is |
+| `/alink copy` | Copy other addons' settings from another account |
+| `/alink undo` | Undo the last copy |
 | `/alink quiet` | Turn the message at login off or on |
 | `/alink prices`, `bagsync`, `baganator` or `mail` | Turn that part off or on for this account |
+
+## Copying addon settings
+
+`/alink copy` takes over the settings of other addons, such as profiles and window positions, from a character on another account. Pick the character with **Change**, tick the addons and press **Copy and reload**. `/alink undo` puts back what you had before the last copy.
+
+- `/reload` or log out on the other account first, so its latest changes are saved.
+- It works with nearly every addon, because it copies **everything** the addon saved without knowing what it means. That can include progress or history. What's stored under your own characters' names is kept.
+- Addons that keep a separate layout for each character, such as Titan Panel, get the other character's layout too. Choose it in that addon's own menu afterwards.
+- Positions only match if both accounts use the same resolution and UI scale.
+- Edit Mode, key bindings and macros belong to the game and aren't included, and neither is anything over 2 MB.
+- It copies once. Later changes need another copy.
 
 ## Good to know
 
 - Items and gold are as of each character's last logout or `/reload`.
 - BagSync and Baganator both list items in tooltips, so with both you see everything twice. Turn tooltips off in one of them.
 - Sharing the computer with somebody else? Leave their account out with `python helper/account_link.py ignore ACCOUNT`. Use `status` to see the account names, and `include` to undo it.
-- `Data.lua` holds your account names, characters and items. Don't pass it on.
+- `Data.lua` and the folder `AccountLink_Settings`, which the helper makes next to this one, hold your account names, characters, items and settings. Don't pass them on.
 - When one of the other addons changes the way it saves data, that part is left out until AccountLink is updated. The log says so; `status` shows where it is.
 
 ## Removing it
 
-Run `Uninstall on Windows.bat`, or `python3 helper/account_link.py uninstall`, and delete the folder. Characters already brought in stay in BagSync and Baganator, unless you first turn those parts off with `/alink bagsync` and `/alink baganator` and then `/reload`.
+Run `Uninstall on Windows.bat`, or `python3 helper/account_link.py uninstall`, and delete the folders `AccountLink` and `AccountLink_Settings`. Characters already brought in stay in BagSync and Baganator, unless you first turn those parts off with `/alink bagsync` and `/alink baganator` and then `/reload`.
 
 ## License
 

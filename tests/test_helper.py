@@ -43,6 +43,7 @@ class HelperTest(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp(prefix="link tøst #"))
         self.addon = self.root / "Interface/AddOns/AccountLink"
         self.addon.mkdir(parents=True)
+        shutil.copy(str(REPO / "AccountLink.toc"), str(self.addon))
         al.ADDON_DIR, al.GAME = self.addon, self.root
         os.environ["XDG_STATE_HOME"] = os.environ["LOCALAPPDATA"] = str(self.root / "state")
         self.account("ONE", ["Ann-Archer", "Bo-Bank"])
@@ -164,6 +165,67 @@ class HelperTest(unittest.TestCase):
         while not check():
             self.assertLess(time.monotonic(), end, "nothing happened")
             time.sleep(0.2)
+
+    # --- settings for /alink copy ---
+    def install(self, folder, *lines, toc=None):
+        (self.addon.parent / folder).mkdir(exist_ok=True)
+        (self.addon.parent / folder / ((toc or folder) + ".toc")).write_text("\n".join(lines), "utf-8")
+
+    def own(self, account, character, addon, data):
+        folder = self.root / "WTF/Account" / account / "93" / character / "SavedVariables"
+        folder.mkdir(exist_ok=True)
+        (folder / (addon + ".lua")).write_bytes(data)
+
+    def some_addons(self):
+        self.install("Bars", "## SavedVariables: BarsDB", "## Group: Bars")
+        self.install("Bars", "## SavedVariables: BarsDB, BarsOld", "## SavedVariablesPerCharacter: BarsChar", toc="Bars_Forever")
+        self.install("BarsOptions", "## Group: Bars", "## SavedVariables: BarsOptDB")
+        self.install("Same", "## SavedVariables: SameDB")
+        self.install("OnlyMine", "## SavedVariables: OnlyMineDB")
+        self.install("BagSync", "## SavedVariables: BagSyncDB")
+        self.save("ONE", "Bars", b'\r\nBarsDB = {\r\n["profileKeys"] = {\r\n["Ann Archer - PvE"] = "Mine",\r\n["Bo Bank - PvE"] = "Mine",\r\n},\r\n["profiles"] = {\r\n["Mine"] = {\r\n["x"] = 1,\r\n},\r\n},\r\n["gold"] = {\r\n["Ann Archer"] = 10,\r\n["Joann Archery"] = 2,\r\n},\r\n}\r\nBarsOld = {\r\n1, -- [1]\r\n}\r\n')
+        self.save("2#1", "Bars", b'\r\nBarsDB = {\r\n["profileKeys"] = {\r\n["Cat Caster - PvE"] = "Cool",\r\n},\r\n["profiles"] = {\r\n["Cool"] = {\r\n["x"] = 5,\r\n},\r\n},\r\n["gold"] = {\r\n["Ann Archer"] = 999,\r\n["Cat Caster"] = 20,\r\n["Joann Archery"] = 3,\r\n},\r\n["text"] = "D\xc3\xa4n \x01\xff",\r\n}\r\nBarsOld = nil\r\n')
+        self.save("2#1", "BarsOptions", b'\r\nBarsOptDB = {\r\n["on"] = true,\r\n}\r\n')
+        self.own("ONE", "Ann-Archer", "Bars", b'\r\nBarsChar = {\r\n["pos"] = 1,\r\n}\r\n')
+        self.own("2#1", "Cat-Caster", "Bars", b'\r\nBarsChar = {\r\n["pos"] = 7,\r\n}\r\n')
+        self.save("ONE", "Same", b'\r\nSameDB = {\r\n["a"] = 1,\r\n["b"] = "x}\\"{",\r\n}\r\n')
+        self.save("2#1", "Same", b'\r\nSameDB = {\r\n["b"] = "x}\\"{",\r\n["a"] = 1,\r\n}\r\n')    # in another order
+        self.save("ONE", "OnlyMine", b'\r\nOnlyMineDB = {\r\n}\r\n')
+
+    def settings(self):
+        al.update()
+        return (self.addon.parent / "AccountLink_Settings/Settings.lua").read_bytes()
+
+    def test_settings(self):
+        self.some_addons()
+        data = self.settings()
+        self.assertTrue(all(b < 128 for b in data.replace("ä".encode(), b"")))
+        for word, there in ((b"BarsOptDB", True), (b"SameDB", True), (b"BagSyncDB", False), (b"AUCTIONATOR", False)):
+            self.assertEqual(word in data, there, word)
+        toc = (self.addon.parent / "AccountLink_Settings/AccountLink_Settings.toc").read_text("utf-8")
+        self.assertIn("LoadOnDemand: 1", toc)
+        self.assertIn("16001", toc)
+
+    def test_settings_leave_out_damaged_and_large_files(self):
+        self.some_addons()
+        self.save("2#1", "Same", b'\r\nSameDB = {\r\n["a"] = {\r\n')
+        self.save("ONE", "Same", b'\r\nSameDB = {\r\n["a"] = "x\r\n}\r\n')
+        self.save("2#1", "OnlyMine", b'\r\nOnlyMineDB = {\r\n["a"] = 1.#INF,\r\n}\r\n')
+        self.save("2#1", "BarsOptions", b'\r\nBarsOptDB = {\r\n["f"] = nil --[[ skipped { ]],\r\n["n"] = 4, -- [1] }\r\n}\r\n')
+        self.save("ONE", "OnlyMine", b'\r\nOnlyMineDB = "' + b"x" * al.MAX_SETTINGS + b'"\r\n')
+        data = self.settings()
+        self.assertNotIn(b'["SameDB"]', data)
+        self.assertNotIn(b"OnlyMineDB\"]", data)
+        self.assertIn(b"BarsOptDB", data)
+
+    @unittest.skipUnless(shutil.which("luajit"), "luajit isn't installed")
+    def test_copy_and_undo(self):
+        self.some_addons()
+        self.settings()
+        out = subprocess.run(["luajit", str(REPO / "tests/copy.lua"), str(REPO / "Copy.lua"),
+                              str(self.addon.parent / "AccountLink_Settings/Settings.lua"),
+                              "ONE", "Ann-Archer", "2#1", "Cat-Caster", "Bars"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(out.returncode, 0, out.stdout.decode("utf-8", "replace"))
 
     @unittest.skipUnless(shutil.which("luajit"), "luajit isn't installed")
     def test_addon_takes_it(self):

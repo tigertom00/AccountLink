@@ -26,6 +26,7 @@ local SECTIONS = { prices = "Auctionator prices", bagsync = "BagSync", baganator
 local function Off(section) return db.off[section] end
 
 local function Print(msg) print("|cff0cd29fAccountLink:|r " .. msg) end
+ns.Print = Print
 
 ---------------------------------------------------------------------------
 -- Auctionator
@@ -250,6 +251,7 @@ end
 local function FindData()
     local name, surname = UnitName("player")
     if type(surname) == "string" and surname ~= "" then name = name .. "-" .. surname end
+    ns.character = name
     for account, block in pairs(ns.data) do
         if block.mine[name] then
             db.account = account
@@ -299,6 +301,11 @@ ev:RegisterEvent("PLAYER_LOGIN")
 ev:SetScript("OnEvent", function()
     AccountLinkDB = AccountLinkDB or {}
     db = AccountLinkDB
+    ns.db = db
+    if db.done then -- what a copy or undo did just before this reload
+        Print(db.done)
+        db.done = nil
+    end
     for _, name in ipairs({ "units", "characters", "off" }) do db[name] = db[name] or {} end
     Start()
 end)
@@ -309,6 +316,10 @@ SlashCmdList.ACCOUNTLINK = function(msg)
     msg = strlower(strtrim(msg or ""))
     if msg == "" then
         ns.Report()
+    elseif msg == "copy" then
+        ns.ToggleCopy()
+    elseif msg == "undo" then
+        ns.AskUndo()
     elseif msg == "quiet" then
         db.quiet = not db.quiet or nil
         Print(db.quiet and "no message at login any more" or "message at login is back")
@@ -316,6 +327,6 @@ SlashCmdList.ACCOUNTLINK = function(msg)
         db.off[msg] = not db.off[msg] or nil
         Print(("%s: %s after the next /reload"):format(SECTIONS[msg], db.off[msg] and "off" or "on"))
     else
-        Print("/alink (status) | quiet | prices | bagsync | baganator | mail (turn each on or off)")
+        Print("/alink (status) | copy (another account's addon settings) | undo | quiet | prices | bagsync | baganator | mail (turn each on or off)")
     end
 end

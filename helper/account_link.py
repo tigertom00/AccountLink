@@ -3,8 +3,9 @@
 
 It reads each account's saved addon files and writes what the others are missing
 into Data.lua in the AccountLink addon folder, which the game loads on every login
-and /reload. The saved files themselves are never changed, and nothing leaves this
-computer.
+and /reload. Every addon's settings go into a second folder, AccountLink_Settings,
+which the game only loads for /alink copy. The saved files themselves are never
+changed, and nothing leaves this computer.
 
   account_link.py install          start with the computer, and start now
   account_link.py uninstall        undo that
@@ -15,7 +16,7 @@ computer.
 
 Needs Python 3.8 or later and nothing else.
 """
-import argparse, json, os, re, struct, subprocess, sys, time
+import argparse, hashlib, json, os, re, struct, subprocess, sys, time
 from pathlib import Path
 
 ADDON_DIR = Path(__file__).resolve().parent.parent       # .../Interface/AddOns/AccountLink
@@ -25,6 +26,9 @@ PRICE_VERSION = 8          # Auctionator's VERSION_KEY_SERIALIZED
 SYNDICATOR_VERSION = 2
 PART_SIZE = 5000           # items per packed block
 FOREVER = b"Forever "      # BagSync's realm names: "Forever PvE", ...
+MAX_SETTINGS = 2000000     # bytes; more than this is data, not settings
+# Shared by AccountLink already, or of no use to another account
+NO_SETTINGS = {"Auctionator", "BagSync", "Syndicator", "ForeverMail", "AccountLink", "AccountLink_Settings", "!BugGrabber"}
 POLL = 2.0                 # seconds between looks at the files
 SERVICE = "account-link.service"
 
@@ -76,7 +80,7 @@ class Table:
         return {k: v[0].plain() if isinstance(v[0], Table) else v[0] for k, v in self.items.items()}
 
 
-SPACE = re.compile(rb"(?:\s+|--[^\n]*)*")
+SPACE = re.compile(rb"(?:\s+|--\[\[.*?\]\]|--[^\n]*)*", re.S)
 STRING = re.compile(rb'"((?:[^"\\]|\\.)*)"', re.S)
 NUMBER = re.compile(rb"-?(?:0x[0-9a-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)")
 NAME = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*")
@@ -354,10 +358,12 @@ def packed(items):
 class Account:
     def __init__(self, folder):
         self.name, self.saved = folder.name, folder / "SavedVariables"
-        self.characters = set()
-        for server in folder.iterdir():
+        self.characters = {}             # First-Last -> folders, normally one
+        for server in sorted(folder.iterdir()):
             if server.is_dir() and server.name != "SavedVariables":
-                self.characters.update(p.name for p in server.iterdir() if p.is_dir())
+                for character in sorted(server.iterdir()):
+                    if character.is_dir():
+                        self.characters.setdefault(character.name, []).append(character)
 
     def path(self, addon):
         return self.saved / (addon + ".lua")
@@ -570,28 +576,179 @@ def build(accounts):
 
 
 # --------------------------------------------------------------------------
+# Settings of every other addon, for /alink copy. Passed on as they are, without
+# knowing what they mean.
+# --------------------------------------------------------------------------
+TOC_LINE = re.compile(r"^##\s*(SavedVariables|SavedVariablesPerCharacter|Group)\s*:\s*(.*?)\s*$", re.M | re.I)
+TOKEN = re.compile(rb'"(?:[^"\\]|\\.)*"|[{}#]|--\[\[.*?\]\]|--[^\n]*|\n(?=[A-Za-z_][A-Za-z0-9_]* = )|"', re.S)
+ASSIGN = re.compile(rb"([A-Za-z_][A-Za-z0-9_]*) = ")
+NOT_ASCII = re.compile(rb"[^\t\r\n -~]")
+
+
+def top_level(data):
+    """The variables in a saved file as name -> text. Quicker than reading every value."""
+    data = b"\n" + data
+    depth, starts = 0, []
+    for m in TOKEN.finditer(data):
+        c = m[0][:1]
+        if c == b"{":
+            depth += 1
+        elif c == b"}":
+            depth -= 1
+        elif c == b"\n" and depth == 0:
+            starts.append(m.end())
+        elif m[0] in (b'"', b"#"):       # a text without an end, or a number like 1.#INF
+            raise Unexpected("not readable")
+    if depth:
+        raise Unexpected("cut off")
+    out = {}
+    for start, end in zip(starts, starts[1:] + [len(data)]):
+        m = ASSIGN.match(data, start)
+        out[m[1]] = data[m.end():end].strip()
+    return out
+
+
+def digest(variables):
+    """The same for the same settings, whatever order the game wrote them in"""
+    h = hashlib.md5()
+    for name, value in sorted(variables.items()):
+        lines = (line.split(b", -- [")[0].strip().rstrip(b",") for line in value.split(b"\n"))
+        h.update(name + b"=" + b"\n".join(sorted(lines)) + b"\0")
+    return h.hexdigest()[:12].encode()
+
+
+def installed_addons():
+    """Folder -> (group, account-wide variables, per-character variables)"""
+    out = {}
+    for folder in sorted(ADDON_DIR.parent.iterdir()):
+        if folder.name in NO_SETTINGS or folder.name.startswith("Blizzard_") or not folder.is_dir():
+            continue
+        group, names = folder.name, {"savedvariables": set(), "savedvariablespercharacter": set()}
+        for toc in sorted(folder.glob("*.toc")):     # some have one for each version of the game
+            for key, value in TOC_LINE.findall(toc.read_text("utf-8", "replace")):
+                if key.lower() == "group":
+                    group = value
+                else:
+                    names[key.lower()].update(v for v in re.split(r"[,\s]+", value) if v)
+        out[folder.name] = (group, names["savedvariables"], names["savedvariablespercharacter"])
+    return out
+
+
+def settings_file(path):
+    """{ digest, function that returns the variables }, or None"""
+    try:
+        size = path.stat().st_size
+        if size > MAX_SETTINGS:
+            return None
+        variables = {k: v for k, v in top_level(path.read_bytes()).items() if v != b"nil"}
+    except FileNotFoundError:
+        return None
+    if not variables:
+        return None
+    body = b",\n".join(b'["%s"] = ' % name + NOT_ASCII.sub(lambda m: b"\\%03d" % m[0][0], value)
+                       for name, value in sorted(variables.items()))
+    return b'{ "%s", function() return {\n' % digest(variables) + body + b"\n} end }"
+
+
+def build_settings(accounts):
+    problems = []
+
+    def read(path):
+        try:
+            return settings_file(path)
+        except (Unexpected, OSError) as e:
+            problems.append("%s: %s" % (path, e))
+
+    groups = {}
+    for folder, (group, shared_names, own_names) in installed_addons().items():
+        shared, own = [], []
+        for account in accounts:
+            text_ = read(account.saved / (folder + ".lua"))
+            if text_:
+                shared.append((account.name.encode("utf-8"), text_))
+            characters = []
+            for character, folders in sorted(account.characters.items()):
+                if len(folders) == 1:
+                    text_ = read(folders[0] / "SavedVariables" / (folder + ".lua"))
+                    if text_:
+                        characters.append((character.encode("utf-8"), text_))
+            if characters:
+                own.append((account.name.encode("utf-8"), table(characters)))
+        if shared or own:
+            names = [b"{" + b", ".join(quote(n.encode()) for n in sorted(v)) + b"}" for v in (shared_names, own_names)]
+            groups.setdefault(group, []).append(table([
+                (b"folder", quote(folder.encode("utf-8"))), (b"names", names[0]), (b"ownNames", names[1]),
+                (b"shared", table(shared)), (b"own", table(own))]))
+    listed = []
+    for account in accounts:
+        stamps = [s[0] for s in (account.signature(a) for a in WATCHED) if isinstance(s, tuple)]
+        names = b", ".join(quote(c.encode("utf-8")) for c in sorted(account.characters))
+        listed.append((account.name.encode("utf-8"), table([
+            (b"saved", b"%d" % (max(stamps, default=0) // 10 ** 9)), (b"characters", b"{" + names + b"}")])))
+    body = table([
+        (b"accounts", table(listed)),
+        (b"addons", table((g.encode("utf-8"), b"{" + b", ".join(parts) + b"}") for g, parts in sorted(groups.items())))])
+    return b"-- Written by account_link.py. Holds your addons' saved data: don't share it.\n" \
+           b"AccountLinkSettings = " + body + b"\n", len(groups), problems
+
+
+def settings_toc():
+    toc = (ADDON_DIR / "AccountLink.toc").read_text("utf-8")
+    interface = re.search(r"^## Interface:.*$", toc, re.M)[0]
+    return (interface + "\n## Title: AccountLink settings data\n## Notes: Written by the AccountLink helper, for /alink copy\n"
+            "## LoadOnDemand: 1\n## Dependencies: AccountLink\n\nSettings.lua\n").encode("utf-8")
+
+
+def update_settings(accounts):
+    folder = ADDON_DIR.parent / "AccountLink_Settings"
+    folder.mkdir(exist_ok=True)
+    data, count, problems = build_settings(accounts)
+    write(folder / "AccountLink_Settings.toc", settings_toc())
+    if write(folder / "Settings.lua", data):
+        log("Settings of %d addons are ready for /alink copy" % count)
+    for problem in problems:
+        log("Settings left out. %s" % problem)
+
+
+# --------------------------------------------------------------------------
 # Running
 # --------------------------------------------------------------------------
 def signatures():
     return {(a.name, addon): a.signature(addon) for a in find_accounts() for addon in WATCHED}
 
 
+def everything():
+    """All saved files of all accounts, to tell when the game has finished writing"""
+    out = signatures()
+    for account in find_accounts():
+        for folder in [account.saved] + [f / "SavedVariables" for fs in account.characters.values() for f in fs]:
+            if folder.is_dir():
+                for entry in os.scandir(str(folder)):
+                    if entry.name.endswith(".lua"):
+                        try:
+                            st = os.stat(entry.path)
+                            out[entry.path] = st.st_mtime_ns, st.st_size
+                        except FileNotFoundError:
+                            out[entry.path] = "saving"
+    return out
+
+
 def settle(limit=30):
     """Wait until the game has finished writing."""
-    last = signatures()
+    last = everything()
     since = end = time.monotonic()
     while time.monotonic() - since < 1.0 and time.monotonic() - end < limit:
         time.sleep(0.25)
-        now = signatures()
+        now = everything()
         if now != last or "saving" in now.values():
             last, since = now, time.monotonic()
-    return last
+    return {k: v for k, v in last.items() if isinstance(k, tuple)}
 
 
 def write(path, data):
     if path.exists() and path.read_bytes() == data:
         return False
-    tmp = path.with_name("Data.%d.tmp" % os.getpid())
+    tmp = path.with_name("%s.%d.tmp" % (path.stem, os.getpid()))
     try:
         tmp.write_bytes(data)
         for attempt in range(20):
@@ -611,7 +768,8 @@ def update():
     """Bring Data.lua up to date."""
     for _ in range(5):
         before = settle()
-        data, notes, errors = build(find_accounts())
+        accounts = find_accounts()
+        data, notes, errors = build(accounts)
         if signatures() == before:       # otherwise the game saved again meanwhile
             break
     if write(ADDON_DIR / "Data.lua", data):
@@ -621,6 +779,7 @@ def update():
             log("Found %d account(s) in %s; there's nothing to share until there are two." % (len(notes), GAME))
     for addon, error in errors.items():
         log("%s was left out. %s" % (addon, error))
+    update_settings(accounts)
 
 
 def watch():
@@ -701,7 +860,7 @@ def uninstall():
         subprocess.run(["systemctl", "--user", "disable", "--now", SERVICE], check=False)
         unit_file().unlink()
         subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
-    log("It no longer starts by itself. To remove everything, delete the AccountLink addon folder.")
+    log("It no longer starts by itself. To remove everything, delete the folders AccountLink and AccountLink_Settings.")
     return 0
 
 
