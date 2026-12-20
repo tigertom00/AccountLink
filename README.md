@@ -44,20 +44,23 @@ The game only saves and reads addon data on logout, login and `/reload`. So afte
 | Command | Effect |
 |---|---|
 | `/alink` | Show how fresh the other accounts' data is |
-| `/alink copy` | Copy other addons' settings from another account |
+| `/alink copy` | Copy addon settings, key bindings, macros and options from another account |
 | `/alink undo` | Undo the last copy |
 | `/alink quiet` | Turn the message at login off or on |
 | `/alink prices`, `bagsync`, `baganator` or `mail` | Turn that part off or on for this account |
 
-## Copying addon settings
+## Copying settings
 
-`/alink copy` takes over the settings of other addons, such as profiles and window positions, from a character on another account. Pick the character with **Change**, tick the addons and press **Copy and reload**. `/alink undo` puts back what you had before the last copy.
+`/alink copy` takes over the settings of other addons, such as profiles and window positions, and your key bindings, macros and interface options, from a character on another account. Pick the character with **Change**, tick what you want and press **Copy and reload**. `/alink undo` puts back what you had before the last copy.
 
 - `/reload` or log out on the other account first, so its latest changes are saved.
 - It works with nearly every addon, because it copies **everything** the addon saved without knowing what it means. That can include progress or history. What's stored under your own characters' names is kept.
 - Addons that keep a separate layout for each character, such as Titan Panel, get the other character's layout too. Choose it in that addon's own menu afterwards.
 - Positions only match if both accounts use the same resolution and UI scale.
-- Edit Mode, key bindings and macros belong to the game and aren't included, and neither is anything over 2 MB.
+- **Macros** are added to the ones you have. One with the same name is replaced. General macros and the character's own are separate, so you can leave out those for another class.
+- **Key bindings** are replaced completely, in the set you're using now: the account's, or the character's own if you have turned that on.
+- **Interface options** covers the game's options that differ per account, such as nameplates, camera and auto loot. Graphics and sound aren't listed, because all accounts already share them.
+- Edit Mode isn't included, as the game has its own Export and Import there. Neither is what's on your action bars, or an addon's data over 2 MB.
 - It copies once. Later changes need another copy.
 
 ## Good to know

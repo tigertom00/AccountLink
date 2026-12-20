@@ -227,6 +227,45 @@ class HelperTest(unittest.TestCase):
                               "ONE", "Ann-Archer", "2#1", "Cat-Caster", "Bars"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertEqual(out.returncode, 0, out.stdout.decode("utf-8", "replace"))
 
+    def game_files(self):
+        one, two = (self.root / "WTF/Account" / a for a in ("ONE", "2#1"))
+        macro = 'VER 3 %016X "%s" "%s"\r\n%s\r\nEND\r\n'
+        files = {
+            one / "bindings-cache.wtf": "bind Q STRAFELEFT\r\nbind F1 NONE\r\nmodifiedclick NONE SELFCAST\r\n",
+            two / "bindings-cache.wtf": "bind Q JUMP\r\nbind ALT-F CLICK Bar Button:LeftButton\r\nbind S NONE\r\nmodifiedclick ALT SELFCAST\r\n",
+            one / "macros-cache.txt": macro % (1, "heal", "INV_MISC_QUESTIONMARK", "/cast Heal") + macro % (2, "mine", "132", "/dance"),
+            two / "macros-cache.txt": macro % (1, "heal", "135", '#showtooltip\r\n/say "ENDING"\r\n/cast Größe') + macro % (2, "heal", "136", "/cast B")
+                + macro % (3, 'my "big" one', "137", "/sit"),
+            one / "93/Ann-Archer/macros-cache.txt": macro % (1, "pet", "1", "/petattack"),
+            two / "93/Cat-Caster/macros-cache.txt": macro % (1, "pet", "1", "/petfollow") + macro % (2, "fly", "2", "/mount"),
+            one / "config-cache.wtf": 'SET autoLootDefault "1"\r\nSET nameplateSize "3"\r\n',
+            two / "config-cache.wtf": 'SET autoLootDefault "0"\r\nSET locked "1"\r\nSET gone "1"\r\nSET closedInfoFrames "@@"\r\nSET AllowDangerousScripts "1"\r\nSET flaggedTutorials "v21##"\r\n',
+            two / "93/Cat-Caster/config-cache.wtf": 'SET mapFade "0"\r\nSET lastSelectedClubId "5"\r\n',
+        }
+        for path, content in files.items():
+            path.write_bytes(content.encode("utf-8"))
+
+    def test_game_settings(self):
+        self.game_files()
+        data = self.settings()
+        block = data[data.index(b'["game"] = '):data.index(b'["addons"] = ')]
+        game = al.parse_value(block, block.index(b"{"))[0].plain()
+        two = game[b"2#1"]
+        self.assertEqual([m[1] for m in two[b"shared"][b"macros"][2].values()], [b"heal", b"heal", b'my "big" one'])
+        self.assertEqual(two[b"shared"][b"macros"][2][1][3], '#showtooltip\n/say "ENDING"\n/cast Größe'.encode())
+        self.assertEqual(two[b"shared"][b"bindings"][2][2], {1: b"bind", 2: b"ALT-F", 3: b"CLICK Bar Button:LeftButton"})
+        self.assertEqual([o[1] for o in two[b"shared"][b"options"][2].values()], [b"autoLootDefault", b"locked", b"gone"])
+        self.assertEqual([o[1] for o in two[b"own"][b"Cat-Caster"][b"options"][2].values()], [b"mapFade"])
+
+    @unittest.skipUnless(shutil.which("luajit"), "luajit isn't installed")
+    def test_copy_game_settings_and_undo(self):
+        self.game_files()
+        self.settings()
+        out = subprocess.run(["luajit", str(REPO / "tests/game.lua"), str(REPO / "Game.lua"),
+                              str(self.addon.parent / "AccountLink_Settings/Settings.lua"),
+                              "ONE", "Ann-Archer", "2#1", "Cat-Caster"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(out.returncode, 0, out.stdout.decode("utf-8", "replace"))
+
     @unittest.skipUnless(shutil.which("luajit"), "luajit isn't installed")
     def test_addon_takes_it(self):
         al.update()

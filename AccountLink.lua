@@ -327,6 +327,6 @@ SlashCmdList.ACCOUNTLINK = function(msg)
         db.off[msg] = not db.off[msg] or nil
         Print(("%s: %s after the next /reload"):format(SECTIONS[msg], db.off[msg] and "off" or "on"))
     else
-        Print("/alink (status) | copy (another account's addon settings) | undo | quiet | prices | bagsync | baganator | mail (turn each on or off)")
+        Print("/alink (status) | copy (another account's settings) | undo | quiet | prices | bagsync | baganator | mail (turn each on or off)")
     end
 end

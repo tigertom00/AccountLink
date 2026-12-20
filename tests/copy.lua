@@ -22,6 +22,7 @@ local function eq(a, b)
 end
 
 local ns = { db = { account = account }, character = me, Print = function(m) printed[#printed + 1] = m end }
+assert(loadfile((file:gsub("Copy%.lua$", "Game.lua"))))("AccountLink", ns)
 assert(loadfile(file))("AccountLink", ns)
 assert(ns.LoadSettings())
 assert(ns.ChooseSource() and ns.ChooseSource(from, them))

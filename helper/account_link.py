@@ -650,6 +650,45 @@ def settings_file(path):
     return b'{ "%s", function() return {\n' % digest(variables) + body + b"\n} end }"
 
 
+# --------------------------------------------------------------------------
+# The game's own settings that differ per account: key bindings, macros and
+# options. Graphics and sound are in Config.wtf, which all accounts share.
+# --------------------------------------------------------------------------
+MACRO = re.compile(rb'^VER \d+ [0-9A-Fa-f]+ "(.*?)" "([^"\r\n]*)"\r?\n(.*?)^END\r?$', re.S | re.M)
+OPTION = re.compile(rb'^SET (\w+) "(.*)"\r?$', re.M)
+# What you last looked at, closed or tracked, rather than a setting; and the permission for
+# scripts in macros, which everybody should give themselves
+NOT_AN_OPTION = re.compile(rb"^(last|closed|num[A-Z]|tracked|hardTracked|flagged|cameraSaved|minimapTrack|minimapShape|petJournal|toyBox|EJ"
+                           rb"|lfg|playerIdentity|playerColor|questLogOpen|showCreateCharacter|perks|AllowDangerousScripts)|ollapsed|Pending")
+
+
+def lua_list(items):
+    return b"{" + b", ".join(b"{" + b", ".join(quote(v) for v in item) + b"}" for item in items) + b"}"
+
+
+def game_settings(folder):
+    """Piece -> { digest, list }, from an account's folder or one of its characters'"""
+    def read(name):
+        try:
+            return (folder / name).read_bytes()
+        except OSError:
+            return b""
+    lines = [line.split(None, 2) for line in read("bindings-cache.wtf").splitlines()]
+    macros = [(name, icon, re.sub(rb"\r?\n", b"\n", body).strip(b"\n")) for name, icon, body in MACRO.findall(read("macros-cache.txt"))]
+    pieces = {
+        b"bindings": [tuple(line) for line in lines if len(line) == 3 and line[0] in (b"bind", b"modifiedclick")],
+        b"macros": macros,
+        b"options": [(n, v) for n, v in OPTION.findall(read("config-cache.wtf"))
+                     if not NOT_AN_OPTION.search(n) and not v.startswith(b"v21")],
+    }
+    out = []
+    for name, items in pieces.items():
+        if items:
+            mark = hashlib.md5(repr(sorted(items)).encode()).hexdigest()[:12].encode()
+            out.append((name, b"{" + quote(mark) + b", " + lua_list(items) + b"}"))
+    return table(out)
+
+
 def build_settings(accounts):
     problems = []
 
@@ -685,8 +724,13 @@ def build_settings(accounts):
         names = b", ".join(quote(c.encode("utf-8")) for c in sorted(account.characters))
         listed.append((account.name.encode("utf-8"), table([
             (b"saved", b"%d" % (max(stamps, default=0) // 10 ** 9)), (b"characters", b"{" + names + b"}")])))
+    game = []
+    for account in accounts:
+        own = [(c.encode("utf-8"), game_settings(folders[0])) for c, folders in sorted(account.characters.items()) if len(folders) == 1]
+        game.append((account.name.encode("utf-8"), table([
+            (b"shared", game_settings(account.saved.parent)), (b"own", table(own))])))
     body = table([
-        (b"accounts", table(listed)),
+        (b"accounts", table(listed)), (b"game", table(game)),
         (b"addons", table((g.encode("utf-8"), b"{" + b", ".join(parts) + b"}") for g, parts in sorted(groups.items())))])
     return b"-- Written by account_link.py. Holds your addons' saved data: don't share it.\n" \
            b"AccountLinkSettings = " + body + b"\n", len(groups), problems
@@ -721,10 +765,11 @@ def everything():
     """All saved files of all accounts, to tell when the game has finished writing"""
     out = signatures()
     for account in find_accounts():
-        for folder in [account.saved] + [f / "SavedVariables" for fs in account.characters.values() for f in fs]:
+        own = [f for fs in account.characters.values() for f in fs]
+        for folder in [account.saved, account.saved.parent] + own + [f / "SavedVariables" for f in own]:
             if folder.is_dir():
                 for entry in os.scandir(str(folder)):
-                    if entry.name.endswith(".lua"):
+                    if entry.name.endswith((".lua", ".wtf", "macros-cache.txt")):
                         try:
                             st = os.stat(entry.path)
                             out[entry.path] = st.st_mtime_ns, st.st_size

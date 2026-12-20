@@ -14,6 +14,7 @@
 --      shared = { [account] = file }, own = { [account] = { ["First-Last"] = file } }
 --    }, ... } }
 --  }, where file = { digest, function that returns the variables }
+--  and game, see Game.lua
 -------------------------------------------------------------------------------
 local _, ns = ...
 
@@ -146,25 +147,34 @@ local function ReloadWith(swap)
 end
 
 local function Copy(titles)
+    local addons, pieces = {}, {}
+    for _, title in ipairs(titles) do
+        local piece = ns.GamePiece(title)
+        if piece then pieces[#pieces + 1] = piece else addons[#addons + 1] = title end
+    end
+    local undo = { character = ns.character, titles = table.concat(titles, ", "), values = {} }
+    -- The game's own settings can be changed right away
+    local notes
+    undo.game, notes = ns.CopyGame(pieces, settings.game, ns.db.account, ns.character, from.account, from.character)
+    ns.db.undo = undo
     ReloadWith(function()
-        local ok, swaps = pcall(ns.Collect, titles)
+        local ok, swaps = pcall(ns.Collect, addons)
         if not ok then
-            ns.db.done = "|cffff5555nothing was copied:|r " .. tostring(swaps)
+            ns.db.done = "|cffff5555the addons weren't copied:|r " .. tostring(swaps)
             return
         end
-        local undo = { character = ns.character, titles = table.concat(titles, ", "), values = {} }
         for _, swap in ipairs(swaps) do
             undo.values[#undo.values + 1] = { name = swap[1], value = _G[swap[1]] }
         end
         for _, swap in ipairs(swaps) do _G[swap[1]] = swap[2] end
-        ns.db.undo = undo
-        ns.db.done = ("copied from %s: %s. Not right? /alink undo"):format(Spaced(from.character), undo.titles)
+        ns.db.done = ("copied from %s: %s.%s Not right? /alink undo"):format(Spaced(from.character), undo.titles, notes)
     end)
 end
 
 ns.CopyNow = Copy
 
 local function Undo()
+    ns.UndoGame(ns.db.undo.game)
     ReloadWith(function()
         for _, old in ipairs(ns.db.undo.values) do _G[old.name] = old.value end
         ns.db.done = "back as it was: " .. ns.db.undo.titles
@@ -208,12 +218,13 @@ local function AskCopy()
     for title in pairs(ticked) do titles[#titles + 1] = title end
     table.sort(titles)
     if #titles == 0 then
-        ns.Print("tick the addons to copy first")
+        ns.Print("tick what to copy first")
         return
     end
     local shown = #titles <= 8 and table.concat(titles, ", ") or ("%d addons"):format(#titles)
-    Ask(("Copy from %s?\n\n%s\n\nThis replaces everything these addons saved on this account, including any progress they keep. "
-        .. "You can undo it once. The interface reloads."):format(Spaced(from.character), shown), function() Copy(titles) end)
+    Ask(("Copy from %s?\n\n%s\n\nAddons lose everything they saved on this account, including any progress they keep. "
+        .. "Macros are added to yours, and replace those with the same name. You can undo it once. The interface reloads.")
+        :format(Spaced(from.character), shown), function() Copy(titles) end)
 end
 
 ---------------------------------------------------------------------------
@@ -254,6 +265,15 @@ local function Refresh()
         if status == nil or status == "off" then ticked[title] = nil end
     end
     table.sort(items, function(a, b) return a.title:lower() < b.title:lower() end)
+    local game = ns.CompareGame(settings.game, ns.db.account, ns.character, from.account, from.character)
+    for i = #game, 1, -1 do table.insert(items, 1, game[i]) end
+    for title in pairs(ticked) do
+        if not settings.addons[title] then
+            local there = false
+            for _, item in ipairs(game) do there = there or item.title == title end
+            if not there then ticked[title] = nil end
+        end
+    end
     list:SetItems(items)
     win.source:SetText(("%s, saved %s"):format(Spaced(from.character), date("%d.%m %H:%M", settings.accounts[from.account].saved)))
     win.undo:SetEnabled(ns.db.undo ~= nil)
@@ -387,7 +407,7 @@ local function Build()
 
     local heading = Text(win, "GameFontNormalLarge")
     heading:SetPoint("TOPLEFT", 14, -12)
-    heading:SetText("Copy addon settings")
+    heading:SetText("Copy settings")
     heading:SetTextColor(ACCENT[1], ACCENT[2], ACCENT[3])
     CreateFrame("Button", nil, win, "UIPanelCloseButton"):SetPoint("TOPRIGHT", -2, -2)
 
