@@ -230,7 +230,17 @@ class HelperTest(unittest.TestCase):
     def game_files(self):
         one, two = (self.root / "WTF/Account" / a for a in ("ONE", "2#1"))
         macro = 'VER 3 %016X "%s" "%s"\r\n%s\r\nEND\r\n'
+        look = "SIZE 14\r\nCOLOR 0 0 0 166\r\nLOCKED 1\r\nUNINTERACTABLE 0\r\n"
+        chat = ("VERSION 9\r\n\r\nCHANNELS\r\n1 0 1 1\r\nEND\r\n\r\nCOLORS\r\n\r\nSAY 255 255 255 N\r\nEND\r\n\r\n"
+                "WINDOW 1\r\nNAME General\r\n" + look + "DOCKED 1\r\nSHOWN 1\r\nMESSAGES\r\nSAY\r\nEND\r\n\r\nCHANNELS\r\nTrade\r\nEND\r\n\r\n"
+                "WINDOW 4\r\nNAME %s\r\n" + look + "DOCKED 0\r\n%sMESSAGES\r\n%sEND\r\n\r\nCHANNELS\r\nEND\r\n\r\nSHOWNZONES %d\r\n%s")
+        layout = "0 2 0 0 1 8 6 MicroMenuContainer -4.5 -4.0 -1 ##$$%%/&('%%)$+#,$ 3 0 0 0 0 UIParent %d.0 0.0 -1 $#3#"
+        account = "5 3 0 100 1 "
         files = {
+            one / "edit-mode-cache-account.txt": account + "4 Mine " + layout % 1 + "\0",
+            two / "edit-mode-cache-account.txt": account + "5 First " + layout % 2 + " 12 My 5 Größe " + layout % 3 + "\0",
+            one / "93/Ann-Archer/edit-mode-cache-character.txt": "5 3 1 1 -1 ",
+            two / "93/Cat-Caster/edit-mode-cache-character.txt": "5 4 1 1 -1 ",
             one / "bindings-cache.wtf": "bind Q STRAFELEFT\r\nbind F1 NONE\r\nmodifiedclick NONE SELFCAST\r\n",
             two / "bindings-cache.wtf": "bind Q JUMP\r\nbind ALT-F CLICK Bar Button:LeftButton\r\nbind S NONE\r\nmodifiedclick ALT SELFCAST\r\n",
             one / "macros-cache.txt": macro % (1, "heal", "INV_MISC_QUESTIONMARK", "/cast Heal") + macro % (2, "mine", "132", "/dance"),
@@ -238,6 +248,9 @@ class HelperTest(unittest.TestCase):
                 + macro % (3, 'my "big" one', "137", "/sit"),
             one / "93/Ann-Archer/macros-cache.txt": macro % (1, "pet", "1", "/petattack"),
             two / "93/Cat-Caster/macros-cache.txt": macro % (1, "pet", "1", "/petfollow") + macro % (2, "fly", "2", "/mount"),
+            one / "93/Ann-Archer/chat-cache.txt": chat % ("General", "", "SAY\r\n", 0, ""),
+            two / "93/Cat-Caster/chat-cache.txt": chat % ("My Größe", "POSITION BOTTOMRIGHT -0.006798 0.025001\r\nDIMENSIONS 429.166992 190.833038\r\n\r\n",
+                                                          "SAY\r\nLOOT\r\n", 1, "WINDOW 11\r\nNAME Whisper\r\nCOLOR 0 0 0 9\r\nMESSAGES\r\nEND\r\n"),
             one / "config-cache.wtf": 'SET autoLootDefault "1"\r\nSET nameplateSize "3"\r\n',
             two / "config-cache.wtf": 'SET autoLootDefault "0"\r\nSET locked "1"\r\nSET gone "1"\r\nSET closedInfoFrames "@@"\r\nSET AllowDangerousScripts "1"\r\nSET flaggedTutorials "v21##"\r\n',
             two / "93/Cat-Caster/config-cache.wtf": 'SET mapFade "0"\r\nSET lastSelectedClubId "5"\r\n',
@@ -256,6 +269,16 @@ class HelperTest(unittest.TestCase):
         self.assertEqual(two[b"shared"][b"bindings"][2][2], {1: b"bind", 2: b"ALT-F", 3: b"CLICK Bar Button:LeftButton"})
         self.assertEqual([o[1] for o in two[b"shared"][b"options"][2].values()], [b"autoLootDefault", b"locked", b"gone"])
         self.assertEqual([o[1] for o in two[b"own"][b"Cat-Caster"][b"options"][2].values()], [b"mapFade"])
+        layouts = [list(l.values()) for l in two[b"shared"][b"layouts"][2].values()]
+        self.assertEqual([l[0] for l in layouts], [b"First", "My 5 Größe".encode()])
+        for number, (_, text) in enumerate(layouts, 2):
+            self.assertTrue(text.startswith(b"0 2 0 0 1 8 6 Micro") and text.endswith(b"UIParent %d.0 0.0 -1 $#3#" % number), text)
+        self.assertEqual(two[b"own"][b"Cat-Caster"][b"layout"][2][1][1], b"4")
+        self.assertEqual((al.edit_mode_layouts(b""), al.active_layout(b""), al.active_layout(b"5 -1 -1")), ([], [], []))
+        windows = list(two[b"own"][b"Cat-Caster"][b"chat"][2].values())
+        self.assertEqual([w[1] for w in windows], [b"1", b"4", b"11"])
+        self.assertEqual(list(windows[1].values()), [b"4", "My Größe".encode(), b"14", b"0", b"0", b"0", b"166", b"0", b"1", b"0", b"0",
+                         b"BOTTOMRIGHT", b"-0.006798", b"0.025001", b"429.166992", b"190.833038", b"LOOT SAY"])
 
     @unittest.skipUnless(shutil.which("luajit"), "luajit isn't installed")
     def test_copy_game_settings_and_undo(self):

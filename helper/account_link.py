@@ -651,8 +651,8 @@ def settings_file(path):
 
 
 # --------------------------------------------------------------------------
-# The game's own settings that differ per account: key bindings, macros and
-# options. Graphics and sound are in Config.wtf, which all accounts share.
+# The game's own settings that differ per account: key bindings, macros, options,
+# chat windows and Edit Mode layouts. Graphics and sound are in Config.wtf, which all accounts share.
 # --------------------------------------------------------------------------
 MACRO = re.compile(rb'^VER \d+ [0-9A-Fa-f]+ "(.*?)" "([^"\r\n]*)"\r?\n(.*?)^END\r?$', re.S | re.M)
 OPTION = re.compile(rb'^SET (\w+) "(.*)"\r?$', re.M)
@@ -660,6 +660,56 @@ OPTION = re.compile(rb'^SET (\w+) "(.*)"\r?$', re.M)
 # scripts in macros, which everybody should give themselves
 NOT_AN_OPTION = re.compile(rb"^(last|closed|num[A-Z]|tracked|hardTracked|flagged|cameraSaved|minimapTrack|minimapShape|petJournal|toyBox|EJ"
                            rb"|lfg|playerIdentity|playerColor|questLogOpen|showCreateCharacter|perks|AllowDangerousScripts)|ollapsed|Pending")
+
+
+CHAT_WINDOW = re.compile(rb"^WINDOW (\d+)\r?\n(.*?)^MESSAGES\r?\n(.*?)^END\r?$", re.S | re.M)
+
+
+def chat_windows(data):
+    """Each window's number, name, look, place and kinds of messages, in the order Game.lua has them.
+    The channels are left out: which ones there are depends on the character."""
+    out = []
+    for number, head, messages in CHAT_WINDOW.findall(data):
+        get = dict((line.split(None, 1) + [b""])[:2] for line in head.splitlines() if line.strip())
+        color, place, size = (get.get(k, b"").split() for k in (b"COLOR", b"POSITION", b"DIMENSIONS"))
+        if len(color) != 4:
+            continue
+        place, size = place if len(place) == 3 else [b""] * 3, size if len(size) == 2 else [b""] * 2
+        out.append((number, get.get(b"NAME", b""), get.get(b"SIZE", b""), *color,
+                    *(get.get(k, b"0") for k in (b"SHOWN", b"LOCKED", b"DOCKED", b"UNINTERACTABLE")),
+                    *place, *size, b" ".join(sorted(messages.split()))))
+    return out
+
+
+# Where a layout starts: version, number of systems, then the first system
+LAYOUT = re.compile(rb"(?<= )\d+ \d+ 0 0 [01] \d \d [A-Za-z]")
+
+
+def edit_mode_layouts(data):
+    """The account's layouts as (name, text), the text being what Edit Mode's own Export gives.
+    In the file each has the length of its name and the name in front of it."""
+    data, found = data.rstrip(b"\0\r\n "), []
+    for m in LAYOUT.finditer(data):
+        head = data[:m.start() - 1]
+        for n in range(1, min(200, len(head))):
+            name = head[-n:]
+            before, _, length = head[:-n - 1].rpartition(b" ")
+            if head[-n - 1:-n] != b" " or length not in (b"%d" % n, b"%d" % len(name.decode("utf-8", "replace"))):
+                continue
+            # Not a number in the name itself: this comes after the account's settings or another layout
+            parts = before.split()
+            if b"#" in parts[-1] if found else len(parts) > 1 and parts[1].isdigit() and len(parts) == 2 + int(parts[1]):
+                found.append((len(before), m.start(), name))
+                break
+    ends = [start for start, _, _ in found[1:]] + [len(data)]
+    return [(name, data[start:end].strip()) for (_, start, name), end in zip(found, ends)]
+
+
+def active_layout(data):
+    """Its place in the game's list, which starts with the built-in ones. After the version there's
+    one for each specialization, -1 if never chosen."""
+    parts = data.split()
+    return [(parts[1],)] if len(parts) > 1 and parts[1].isdigit() else []
 
 
 def lua_list(items):
@@ -680,6 +730,9 @@ def game_settings(folder):
         b"macros": macros,
         b"options": [(n, v) for n, v in OPTION.findall(read("config-cache.wtf"))
                      if not NOT_AN_OPTION.search(n) and not v.startswith(b"v21")],
+        b"layouts": edit_mode_layouts(read("edit-mode-cache-account.txt")),
+        b"layout": active_layout(read("edit-mode-cache-character.txt")),
+        b"chat": chat_windows(read("chat-cache.txt")),
     }
     out = []
     for name, items in pieces.items():
@@ -769,7 +822,8 @@ def everything():
         for folder in [account.saved, account.saved.parent] + own + [f / "SavedVariables" for f in own]:
             if folder.is_dir():
                 for entry in os.scandir(str(folder)):
-                    if entry.name.endswith((".lua", ".wtf", "macros-cache.txt")):
+                    if entry.name.endswith((".lua", ".wtf", "macros-cache.txt", "chat-cache.txt",
+                                            "edit-mode-cache-account.txt", "edit-mode-cache-character.txt")):
                         try:
                             st = os.stat(entry.path)
                             out[entry.path] = st.st_mtime_ns, st.st_size

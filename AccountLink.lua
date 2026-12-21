@@ -343,6 +343,6 @@ SlashCmdList.ACCOUNTLINK = function(msg)
     elseif msg == "button" then
         ns.ToggleButton()
     else
-        Print("/alink (status) | copy (another account's settings) | undo | button (minimap) | quiet | prices | bagsync | baganator | mail (turn each on or off)")
+        Print("/alink (status) | copy (another character's settings) | undo | button (minimap) | quiet | prices | bagsync | baganator | mail (turn each on or off)")
     end
 end

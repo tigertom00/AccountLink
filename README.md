@@ -46,7 +46,7 @@ The game only saves and reads addon data on logout, login and `/reload`. So afte
 | Command | Effect |
 |---|---|
 | `/alink` | Show how fresh the other accounts' data is |
-| `/alink copy` | Copy addon settings, key bindings, macros and options from another account |
+| `/alink copy` | Copy addon settings, key bindings, macros, options, chat windows and Edit Mode layout from another character |
 | `/alink undo` | Undo the last copy |
 | `/alink button` | Hide or show the minimap button |
 | `/alink quiet` | Turn the message at login off or on |
@@ -54,7 +54,7 @@ The game only saves and reads addon data on logout, login and `/reload`. So afte
 
 ## Copying settings
 
-`/alink copy` takes over the settings of other addons, such as profiles and window positions, and your key bindings, macros and interface options, from a character on another account. Pick the character with **Change**, tick what you want and press **Copy and reload**. `/alink undo` puts back what you had before the last copy.
+`/alink copy` takes over the settings of other addons, such as profiles and window positions, and your key bindings, macros, interface options, chat windows and Edit Mode layout, from a character on another account. Pick the character with **Change**, tick what you want and press **Copy and reload**. `/alink undo` puts back what you had before the last copy.
 
 - `/reload` or log out on the other account first, so its latest changes are saved.
 - It works with nearly every addon, because it copies **everything** the addon saved without knowing what it means. That can include progress or history. What's stored under your own characters' names is kept.
@@ -63,7 +63,10 @@ The game only saves and reads addon data on logout, login and `/reload`. So afte
 - **Macros** are added to the ones you have. One with the same name is replaced. General macros and the character's own are separate, so you can leave out those for another class.
 - **Key bindings** are replaced completely, in the set you're using now: the account's, or the character's own if you have turned that on.
 - **Interface options** covers the game's options that differ per account, such as nameplates, camera and auto loot. Graphics and sound aren't listed, because all accounts already share them.
-- Edit Mode isn't included, as the game has its own Export and Import there. Neither is what's on your action bars, or an addon's data over 2 MB.
+- **Chat windows** covers each window's name, font size, background, place and the kinds of messages in it. The main window's place is part of the Edit Mode layout. Channels such as Trade stay as they are, and so do the text colors.
+- **Characters on the same account** are in the list too, for what each character has of its own: character macros, interface options, chat windows and which Edit Mode layout it uses. Addons and general macros aren't offered there, because one account's characters share those files already.
+- **Edit Mode layout** adds the layout the other character uses to yours and switches to it, like Edit Mode's own Export and Import. One with the same name is replaced. The game allows five per account. Layouts saved for one character only aren't offered.
+- What's on your action bars isn't included, or an addon's data over 2 MB.
 - It copies once. Later changes need another copy.
 
 ## Good to know

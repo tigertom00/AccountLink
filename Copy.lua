@@ -1,5 +1,6 @@
 -------------------------------------------------------------------------------
---  /alink copy: take over another account's settings for the addons you tick.
+--  /alink copy: take over another character's settings for the addons you tick.
+--  From one on this account it's only the game's own: addons share theirs already.
 --
 --  The helper puts every addon's saved data in AccountLink_Settings, which is only
 --  loaded when the window opens. The swap happens while the interface reloads: this
@@ -223,7 +224,7 @@ local function AskCopy()
     end
     local shown = #titles <= 8 and table.concat(titles, ", ") or ("%d addons"):format(#titles)
     Ask(("Copy from %s?\n\n%s\n\nAddons lose everything they saved on this account, including any progress they keep. "
-        .. "Macros are added to yours, and replace those with the same name. You can undo it once. The interface reloads.")
+        .. "Macros are added to yours, and replace those with the same name. Chat windows are replaced, and so is an Edit Mode layout with the same name. You can undo it once. The interface reloads.")
         :format(Spaced(from.character), shown), function() Copy(titles) end)
 end
 
@@ -260,7 +261,7 @@ local STATUS = {
 local function Refresh()
     local items = {}
     for title, parts in pairs(settings.addons) do
-        local status = ns.Compare(parts)
+        local status = from.account ~= ns.db.account and ns.Compare(parts) or nil
         if status then items[#items + 1] = { title = title, status = status } end
         if status == nil or status == "off" then ticked[title] = nil end
     end
@@ -366,9 +367,10 @@ end
 local function PickSource(owner)
     MenuUtil.CreateContextMenu(owner, function(_, root)
         for account, info in pairs(settings.accounts) do
-            if account ~= ns.db.account then
-                root:CreateTitle(account)
-                for _, character in ipairs(info.characters) do
+            local mine = account == ns.db.account
+            if not mine or #info.characters > 1 then root:CreateTitle(mine and "This account (game settings only)" or account) end
+            for _, character in ipairs(info.characters) do
+                if not (mine and character == ns.character) then
                     root:CreateRadio(Spaced(character), function() return from.character == character and from.account == account end, function()
                         from = { account = account, character = character }
                         Refresh()
@@ -439,7 +441,8 @@ function ns.LoadSettings()
     return true
 end
 
--- The character on another account that was saved from last, or any
+-- The character given, or else one on the other account that was saved last. With only
+-- one account, another character on it.
 function ns.ChooseSource(account, character)
     if account then
         from = { account = account, character = character }
@@ -450,6 +453,13 @@ function ns.ChooseSource(account, character)
         if name ~= ns.db.account and info.characters[1] and not (newest and newest >= info.saved) then
             newest = info.saved
             from = { account = name, character = info.characters[1] }
+        end
+    end
+    local own = settings.accounts[ns.db.account]
+    for _, name in ipairs(not from and own and own.characters or {}) do
+        if name ~= ns.character then
+            from = { account = ns.db.account, character = name }
+            break
         end
     end
     return from ~= nil
@@ -466,7 +476,7 @@ function ns.ToggleCopy()
         return
     end
     if not from and not ns.ChooseSource() then
-        ns.Print("only one account found on this computer so far.")
+        ns.Print("no other character found on this computer so far.")
         return
     end
     if not win then Build() end

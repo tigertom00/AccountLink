@@ -26,6 +26,19 @@ assert(loadfile((file:gsub("Copy%.lua$", "Game.lua"))))("AccountLink", ns)
 assert(loadfile(file))("AccountLink", ns)
 assert(ns.LoadSettings())
 assert(ns.ChooseSource() and ns.ChooseSource(from, them))
+-- With one account, another character on it
+local accounts = AccountLinkSettings.accounts
+AccountLinkSettings.accounts = { [account] = { saved = 1, characters = { me, "Some-Alt" } } }
+local alone = { db = ns.db, character = me, Print = ns.Print }
+assert(loadfile(file))("AccountLink", alone)
+local load = dofile
+dofile = function() end
+assert(alone.LoadSettings() and alone.ChooseSource(), "another character")
+AccountLinkSettings.accounts[account].characters = { me }
+alone = { db = ns.db, character = me, Print = ns.Print }
+assert(loadfile(file))("AccountLink", alone)
+assert(alone.LoadSettings() and not alone.ChooseSource(), "nobody else")
+dofile, AccountLinkSettings.accounts = load, accounts
 local list = {}
 for title in titles:gmatch("[^,]+") do list[#list + 1] = title end
 
