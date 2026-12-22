@@ -1,6 +1,6 @@
 # AccountLink
 
-Play on more than one account? AccountLink shares addon data between all the accounts you use on the same computer, for **World of Warcraft: Forever** (interface `16001`).
+Play on more than one account? AccountLink shares addon data between all the accounts you use on the same computer, and copies settings between computers, for **World of Warcraft: Forever** (interface `16001`).
 
 | Addon | What you get on every account |
 |---|---|
@@ -18,7 +18,7 @@ Addons can't read another account's files, so AccountLink has two parts:
 - a small **helper** that runs on your computer, outside the game. When the game saves, it reads your accounts' addon files and writes what each account is missing to `Data.lua` in this folder.
 - the **addon**, which brings that in on every login and `/reload`.
 
-The helper also prepares the settings for `/alink copy`. It never changes your saved files, doesn't touch the game while it runs, and sends nothing over the internet.
+The helper also prepares the settings for `/alink copy`. It never changes your saved files, doesn't touch the game while it runs, and sends nothing over the internet. If you [link a folder](#between-computers), your own sync program does send the settings in it.
 
 ## Installation
 
@@ -68,6 +68,30 @@ The game only saves and reads addon data on logout, login and `/reload`. So afte
 - **Edit Mode layout** adds the layout the other character uses to yours and switches to it, like Edit Mode's own Export and Import. One with the same name is replaced. The game allows five per account. Layouts saved for one character only aren't offered.
 - What's on your action bars isn't included, or an addon's data over 2 MB.
 - It copies once. Later changes need another copy.
+
+## Between computers
+
+`/alink copy` can also take settings from your other computers, for example from your desktop to your laptop. It works for the same account on both, and for different ones. You need a folder that syncs between them, with Nextcloud, Syncthing, Dropbox or anything like it.
+
+1. Install AccountLink and its helper on each computer.
+2. Make a folder for it in the synced one, and link it on each computer, with a name of its own:
+   `python3 helper/account_link.py link ~/Nextcloud/AccountLink --name laptop`
+   (on Windows `python` instead of `python3`)
+
+Then, to take over settings:
+
+1. `/reload` or log out on the computer that has them, and wait until the folder has synced
+2. Wait about 15 seconds on the other one, then `/reload` there
+3. `/alink copy`, and pick a character under `ACCOUNT (computer)`
+
+- Nothing changes until you copy, and `/alink undo` works as usual.
+- For the same account, what's stored under your characters' names comes from the other computer too. Pick the character you're on to get all of its own settings.
+- Addons have to be installed on both computers; only their settings are copied.
+- A laptop and a desktop often differ in resolution or UI scale, and then window positions don't match.
+- Prices, items and characters aren't shared between computers, only settings.
+- Keep the folder private: it holds your account names, characters, macros and addon settings. Accounts you `ignore` are left out.
+- If your sync program only downloads files when they're opened, set the folder to stay on the computer.
+- `status` shows the other computers, and `unlink` stops it and removes this computer's file. No syncing? Link any folder, and carry the `.accountlink.zip` files between those folders yourself.
 
 ## Good to know
 

@@ -10,6 +10,7 @@
 --
 --  AccountLinkSettings = {
 --    accounts = { [account] = { saved, characters = { "First-Last", ... } } }
+--      From another computer it's ["account (computer)"], with account and pc as well.
 --    addons = { [title] = { {
 --      folder, names, ownNames            saved variables, shared and per character
 --      shared = { [account] = file }, own = { [account] = { ["First-Last"] = file } }
@@ -31,6 +32,11 @@ local IsLoaded = C_AddOns and C_AddOns.IsAddOnLoaded or IsAddOnLoaded
 local LoadAddOn = C_AddOns and C_AddOns.LoadAddOn or LoadAddOn
 
 local function Spaced(name) return (name:gsub("%-", " ", 1)) end
+
+local function Source()
+    local pc = settings.accounts[from.account].pc
+    return Spaced(from.character) .. (pc and " (" .. pc .. ")" or "")
+end
 
 ---------------------------------------------------------------------------
 -- What gets copied
@@ -113,6 +119,17 @@ function ns.Collect(titles)
     end
     mine[Spaced(me)], mine[me] = true, true
     mine[UnitGUID("player") or me] = true
+    -- The same account on another computer: its characters are saved there too, and that's
+    -- what was asked for. Except for this one, if the settings of another were chosen.
+    local source = settings.accounts[from.account]
+    if source and source.pc and source.account == ns.db.account then
+        for _, character in ipairs(source.characters) do
+            if character ~= me or from.character == me then
+                mine[Spaced(character)], mine[character] = nil, nil
+            end
+        end
+        if from.character == me then mine[UnitGUID("player") or me] = nil end
+    end
 
     local function Add(file, names)
         if not file then return end
@@ -168,7 +185,7 @@ local function Copy(titles)
             undo.values[#undo.values + 1] = { name = swap[1], value = _G[swap[1]] }
         end
         for _, swap in ipairs(swaps) do _G[swap[1]] = swap[2] end
-        ns.db.done = ("copied from %s: %s.%s Not right? /alink undo"):format(Spaced(from.character), undo.titles, notes)
+        ns.db.done = ("copied from %s: %s.%s Not right? /alink undo"):format(Source(), undo.titles, notes)
     end)
 end
 
@@ -225,7 +242,7 @@ local function AskCopy()
     local shown = #titles <= 8 and table.concat(titles, ", ") or ("%d addons"):format(#titles)
     Ask(("Copy from %s?\n\n%s\n\nAddons lose everything they saved on this account, including any progress they keep. "
         .. "Macros are added to yours, and replace those with the same name. Chat windows are replaced, and so is an Edit Mode layout with the same name. You can undo it once. The interface reloads.")
-        :format(Spaced(from.character), shown), function() Copy(titles) end)
+        :format(Source(), shown), function() Copy(titles) end)
 end
 
 ---------------------------------------------------------------------------
@@ -276,7 +293,7 @@ local function Refresh()
         end
     end
     list:SetItems(items)
-    win.source:SetText(("%s, saved %s"):format(Spaced(from.character), date("%d.%m %H:%M", settings.accounts[from.account].saved)))
+    win.source:SetText(("%s, saved %s"):format(Source(), date("%d.%m %H:%M", settings.accounts[from.account].saved)))
     win.undo:SetEnabled(ns.db.undo ~= nil)
 end
 
@@ -441,8 +458,8 @@ function ns.LoadSettings()
     return true
 end
 
--- The character given, or else one on the other account that was saved last. With only
--- one account, another character on it.
+-- The character given, or else one on the other account that was saved last: this same
+-- character if it's from another computer. With only one account, another character on it.
 function ns.ChooseSource(account, character)
     if account then
         from = { account = account, character = character }
@@ -453,6 +470,9 @@ function ns.ChooseSource(account, character)
         if name ~= ns.db.account and info.characters[1] and not (newest and newest >= info.saved) then
             newest = info.saved
             from = { account = name, character = info.characters[1] }
+            for _, character in ipairs(info.characters) do
+                if character == ns.character then from.character = character end
+            end
         end
     end
     local own = settings.accounts[ns.db.account]
@@ -476,7 +496,7 @@ function ns.ToggleCopy()
         return
     end
     if not from and not ns.ChooseSource() then
-        ns.Print("no other character found on this computer so far.")
+        ns.Print("no other character found so far.")
         return
     end
     if not win then Build() end
