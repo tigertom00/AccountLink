@@ -1,6 +1,6 @@
 """Runs the helper on a made-up game folder with three accounts, and, where luajit
 is installed, loads the result into the addon (tests/addon.lua)."""
-import os, shutil, subprocess, sys, tempfile, time, unittest
+import json, os, shutil, subprocess, sys, tempfile, time, unittest, zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -37,7 +37,7 @@ def mail(names):
     return b'ForeverMailDB = {\r\n["profile"] = {\r\n["knownCharacters"] = {\r\n%s},\r\n},\r\n}\r\n' % body
 
 
-class HelperTest(unittest.TestCase):
+class GameFolder(unittest.TestCase):
     def setUp(self):
         # Spaces, # and non-English letters, as found in real paths
         self.root = Path(tempfile.mkdtemp(prefix="link tøst #"))
@@ -70,6 +70,40 @@ class HelperTest(unittest.TestCase):
     def save(self, account, addon, data):
         (self.root / "WTF/Account" / account / "SavedVariables" / (addon + ".lua")).write_bytes(data)
 
+    def wait(self, check):
+        end = time.monotonic() + 30
+        while not check():
+            self.assertLess(time.monotonic(), end, "nothing happened")
+            time.sleep(0.2)
+
+    # --- settings for /alink copy ---
+    def install(self, folder, *lines, toc=None):
+        (self.addon.parent / folder).mkdir(exist_ok=True)
+        (self.addon.parent / folder / ((toc or folder) + ".toc")).write_text("\n".join(lines), "utf-8")
+
+    def own(self, account, character, addon, data):
+        folder = self.root / "WTF/Account" / account / "93" / character / "SavedVariables"
+        folder.mkdir(exist_ok=True)
+        (folder / (addon + ".lua")).write_bytes(data)
+
+    def some_addons(self):
+        self.install("Bars", "## SavedVariables: BarsDB", "## Group: Bars")
+        self.install("Bars", "## SavedVariables: BarsDB, BarsOld", "## SavedVariablesPerCharacter: BarsChar", toc="Bars_Forever")
+        self.install("BarsOptions", "## Group: Bars", "## SavedVariables: BarsOptDB")
+        self.install("Same", "## SavedVariables: SameDB")
+        self.install("OnlyMine", "## SavedVariables: OnlyMineDB")
+        self.install("BagSync", "## SavedVariables: BagSyncDB")
+        self.save("ONE", "Bars", b'\r\nBarsDB = {\r\n["profileKeys"] = {\r\n["Ann Archer - PvE"] = "Mine",\r\n["Bo Bank - PvE"] = "Mine",\r\n},\r\n["profiles"] = {\r\n["Mine"] = {\r\n["x"] = 1,\r\n},\r\n},\r\n["gold"] = {\r\n["Ann Archer"] = 10,\r\n["Joann Archery"] = 2,\r\n},\r\n}\r\nBarsOld = {\r\n1, -- [1]\r\n}\r\n')
+        self.save("2#1", "Bars", b'\r\nBarsDB = {\r\n["profileKeys"] = {\r\n["Cat Caster - PvE"] = "Cool",\r\n},\r\n["profiles"] = {\r\n["Cool"] = {\r\n["x"] = 5,\r\n},\r\n},\r\n["gold"] = {\r\n["Ann Archer"] = 999,\r\n["Cat Caster"] = 20,\r\n["Joann Archery"] = 3,\r\n},\r\n["text"] = "D\xc3\xa4n \x01\xff",\r\n}\r\nBarsOld = nil\r\n')
+        self.save("2#1", "BarsOptions", b'\r\nBarsOptDB = {\r\n["on"] = true,\r\n}\r\n')
+        self.own("ONE", "Ann-Archer", "Bars", b'\r\nBarsChar = {\r\n["pos"] = 1,\r\n}\r\n')
+        self.own("2#1", "Cat-Caster", "Bars", b'\r\nBarsChar = {\r\n["pos"] = 7,\r\n}\r\n')
+        self.save("ONE", "Same", b'\r\nSameDB = {\r\n["a"] = 1,\r\n["b"] = "x}\\"{",\r\n}\r\n')
+        self.save("2#1", "Same", b'\r\nSameDB = {\r\n["b"] = "x}\\"{",\r\n["a"] = 1,\r\n}\r\n')    # in another order
+        self.save("ONE", "OnlyMine", b'\r\nOnlyMineDB = {\r\n}\r\n')
+
+
+class HelperTest(GameFolder):
     def result(self):
         al.update()
         data = (self.addon / "Data.lua").read_bytes()
@@ -159,38 +193,6 @@ class HelperTest(unittest.TestCase):
         finally:
             process.kill()
             process.wait()
-
-    def wait(self, check):
-        end = time.monotonic() + 30
-        while not check():
-            self.assertLess(time.monotonic(), end, "nothing happened")
-            time.sleep(0.2)
-
-    # --- settings for /alink copy ---
-    def install(self, folder, *lines, toc=None):
-        (self.addon.parent / folder).mkdir(exist_ok=True)
-        (self.addon.parent / folder / ((toc or folder) + ".toc")).write_text("\n".join(lines), "utf-8")
-
-    def own(self, account, character, addon, data):
-        folder = self.root / "WTF/Account" / account / "93" / character / "SavedVariables"
-        folder.mkdir(exist_ok=True)
-        (folder / (addon + ".lua")).write_bytes(data)
-
-    def some_addons(self):
-        self.install("Bars", "## SavedVariables: BarsDB", "## Group: Bars")
-        self.install("Bars", "## SavedVariables: BarsDB, BarsOld", "## SavedVariablesPerCharacter: BarsChar", toc="Bars_Forever")
-        self.install("BarsOptions", "## Group: Bars", "## SavedVariables: BarsOptDB")
-        self.install("Same", "## SavedVariables: SameDB")
-        self.install("OnlyMine", "## SavedVariables: OnlyMineDB")
-        self.install("BagSync", "## SavedVariables: BagSyncDB")
-        self.save("ONE", "Bars", b'\r\nBarsDB = {\r\n["profileKeys"] = {\r\n["Ann Archer - PvE"] = "Mine",\r\n["Bo Bank - PvE"] = "Mine",\r\n},\r\n["profiles"] = {\r\n["Mine"] = {\r\n["x"] = 1,\r\n},\r\n},\r\n["gold"] = {\r\n["Ann Archer"] = 10,\r\n["Joann Archery"] = 2,\r\n},\r\n}\r\nBarsOld = {\r\n1, -- [1]\r\n}\r\n')
-        self.save("2#1", "Bars", b'\r\nBarsDB = {\r\n["profileKeys"] = {\r\n["Cat Caster - PvE"] = "Cool",\r\n},\r\n["profiles"] = {\r\n["Cool"] = {\r\n["x"] = 5,\r\n},\r\n},\r\n["gold"] = {\r\n["Ann Archer"] = 999,\r\n["Cat Caster"] = 20,\r\n["Joann Archery"] = 3,\r\n},\r\n["text"] = "D\xc3\xa4n \x01\xff",\r\n}\r\nBarsOld = nil\r\n')
-        self.save("2#1", "BarsOptions", b'\r\nBarsOptDB = {\r\n["on"] = true,\r\n}\r\n')
-        self.own("ONE", "Ann-Archer", "Bars", b'\r\nBarsChar = {\r\n["pos"] = 1,\r\n}\r\n')
-        self.own("2#1", "Cat-Caster", "Bars", b'\r\nBarsChar = {\r\n["pos"] = 7,\r\n}\r\n')
-        self.save("ONE", "Same", b'\r\nSameDB = {\r\n["a"] = 1,\r\n["b"] = "x}\\"{",\r\n}\r\n')
-        self.save("2#1", "Same", b'\r\nSameDB = {\r\n["b"] = "x}\\"{",\r\n["a"] = 1,\r\n}\r\n')    # in another order
-        self.save("ONE", "OnlyMine", b'\r\nOnlyMineDB = {\r\n}\r\n')
 
     def settings(self):
         al.update()
@@ -294,6 +296,265 @@ class HelperTest(unittest.TestCase):
         al.update()
         out = subprocess.run(["luajit", str(REPO / "tests/addon.lua"), str(REPO / "AccountLink.lua"), str(self.addon / "Data.lua")],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(out.returncode, 0, out.stdout.decode("utf-8", "replace"))
+
+
+class BetweenComputersTest(GameFolder):
+    """The made-up game folder is the laptop. The desktop has the same account ONE, and FOUR."""
+    def setUp(self):
+        super().setUp()
+        self.some_addons()
+        self.laptop, self.desktop = self.root, self.root / "desktop"
+        self.shared = self.root / "synced"
+        self.shared.mkdir()
+        shutil.copytree(self.addon.parent, self.desktop / "Interface/AddOns")
+        self.on(self.desktop)
+        self.account("ONE", ["Ann-Archer", "Bo-Bank", "Di-Desk"])
+        self.account("FOUR", ["Flo-Fighter"])
+        self.save("ONE", "Bars", b'\r\nBarsDB = {\r\n["profileKeys"] = {\r\n["Ann Archer - PvE"] = "Desk",\r\n["Bo Bank - PvE"] = "Bank",\r\n},\r\n["profiles"] = {\r\n["Desk"] = {\r\n["x"] = 9,\r\n},\r\n["Bank"] = {\r\n["x"] = 8,\r\n},\r\n},\r\n["gold"] = {\r\n["Ann Archer"] = 77,\r\n["Bo Bank"] = 78,\r\n},\r\n["list"] = {\r\n"a -- b", -- [1]\r\n"D\xc3\xa4n \x01\xff", -- [2]\r\n},\r\n}\r\nBarsOld = nil\r\n')
+        self.own("ONE", "Ann-Archer", "Bars", b'\r\nBarsChar = {\r\n["pos"] = 99,\r\n}\r\n')
+        self.save("ONE", "Same", b'\r\nSameDB = {\r\n["b"] = "x}\\"{", -- [1]\r\n["a"] = 1,\r\n}\r\n')
+        self.save("ONE", "BagSync", bagsync(b"Forever PvE", {"Ann Archer": 1}))
+        self.save("FOUR", "OnlyMine", b'\r\nOnlyMineDB = {\r\n["four"] = 4,\r\n}\r\n')
+        self.own_file = self.shared / ("desktop" + al.SUFFIX)
+
+    def on(self, root):
+        self.root, self.addon = root, root / "Interface/AddOns/AccountLink"
+        al.ADDON_DIR, al.GAME = self.addon, root
+        os.environ["XDG_STATE_HOME"] = os.environ["LOCALAPPDATA"] = str(root / "state")
+
+    def tearDown(self):
+        self.root = self.laptop
+        super().tearDown()
+
+    def link_both(self):
+        self.on(self.desktop)
+        self.assertEqual(al.link(str(self.shared), "desktop"), 0)
+        self.on(self.laptop)
+        self.assertEqual(al.link(str(self.shared), "laptop"), 0)
+
+    def loaded(self):
+        data = (self.addon.parent / "AccountLink_Settings/Settings.lua").read_bytes()
+        block = data[data.index(b'["accounts"] = '):data.index(b'["game"] = ')]
+        return data, al.parse_value(block, block.index(b"{"))[0].plain()
+
+    def change(self, files=None, **manifest):
+        """The desktop's zip, tampered with"""
+        with zipfile.ZipFile(str(self.own_file)) as z:
+            all_ = {n: z.read(n) for n in z.namelist()}
+        all_["manifest.json"] = json.dumps(dict(json.loads(all_["manifest.json"].decode()), **manifest)).encode()
+        all_.update(files or {})
+        with zipfile.ZipFile(str(self.own_file), "w") as z:
+            for name, data in all_.items():
+                z.writestr(name, data)
+
+    def test_other_computer_joins(self):
+        al.set_ignored("FOUR", True)                                          # on the desktop
+        self.link_both()
+        data, accounts = self.loaded()
+        self.assertEqual(set(accounts), {b"ONE", b"2#1", b"ONE (desktop)"})
+        there = accounts[b"ONE (desktop)"]
+        self.assertEqual((there[b"account"], there[b"pc"]), (b"ONE", b"desktop"))
+        self.assertEqual(there[b"characters"], {1: b"Ann-Archer", 2: b"Bo-Bank", 3: b"Di-Desk"})
+        self.assertGreater(there[b"saved"], 0)
+        self.assertNotIn(b"pc", accounts[b"ONE"])
+        with zipfile.ZipFile(str(self.own_file)) as z:
+            names = z.namelist()
+        self.assertIn("ONE/93/Ann-Archer/SavedVariables/Bars.lua", names)
+        self.assertFalse([n for n in names if "FOUR" in n or "BagSync" in n or "Auctionator" in n])
+        # Data.lua is about this computer only
+        self.assertNotIn(b"desktop", (self.addon / "Data.lua").read_bytes())
+        # Its other settings are kept, and the other way round works too
+        self.on(self.desktop)
+        al.set_ignored("FOUR", False)
+        self.assertEqual(al.load_config()["folder"], str(self.shared.resolve()))
+        self.assertIn(b"2#1 (laptop)", self.loaded()[1])
+
+    def test_nothing_new_isnt_written(self):
+        self.link_both()
+        stamp = (self.shared / ("laptop" + al.SUFFIX)).stat().st_mtime_ns
+        al.update()
+        self.assertEqual(stamp, (self.shared / ("laptop" + al.SUFFIX)).stat().st_mtime_ns)
+        self.assertEqual(sorted(p.name for p in self.shared.iterdir()), ["desktop" + al.SUFFIX, "laptop" + al.SUFFIX])
+
+    def test_broken_or_missing_keeps_the_last(self):
+        self.link_both()
+        good = self.own_file.read_bytes()
+        for broken in (good[:len(good) // 2], b"", good[:200] + b"x" * 50 + good[250:]):
+            self.own_file.write_bytes(broken)
+            al.update()
+            self.assertIn(b"ONE (desktop)", self.loaded()[1])
+        away = self.shared.with_name("away")
+        self.shared.rename(away)
+        al.update()
+        self.assertIn(b"ONE (desktop)", self.loaded()[1])
+        away.rename(self.shared)
+        self.own_file.unlink()                                               # it was unlinked
+        al.update()
+        self.assertNotIn(b"ONE (desktop)", self.loaded()[1])
+
+    def test_code_and_strange_paths_are_refused(self):
+        self.link_both()
+        bad = [b"\nXDB = evil()\n", b"\nXDB = {\n[\"a\"] = (function() end)(),\n}\n", b"\nXDB = {\n}\nevil()\n",
+               b"\nXDB = {\n--[==[\n-- ]==] evil(),\n}\n; evil()", b"\nXDB = 1 EVIL = 2\n", b'\nXDB = "a\nb"\n', b"\nXDB = 1 evil()\n"]
+        for data in bad:
+            with self.assertRaises((al.Unexpected, ValueError), msg=data):
+                al.only_data(data)
+        self.assertNotIn(b"evil", al.only_data(b"\nXDB = {\n--[==[\n-- ]==] evil(),\n}\n"))
+        self.assertEqual(al.only_data(b'\nXDB = "--[[ x"\n'), b'\nXDB = "--[[ x"\n')
+        self.change({"ONE/SavedVariables/Same.lua": b"\nSameDB = evil()\n", "../out.lua": b"", "ONE/../../macros-cache.txt": b"",
+                     "/ONE/macros-cache.txt": b"", "ONE/SavedVariables/x.exe": b"", "ONE/SavedVariables/AccountLink.lua": b"",
+                     "OTHER/macros-cache.txt": b""})
+        al.update()
+        data, accounts = self.loaded()
+        self.assertIn(b"ONE (desktop)", accounts)
+        self.assertNotIn(b"evil", data)
+        written = {p.relative_to(self.laptop / "state").as_posix() for p in (self.laptop / "state").rglob("*") if p.is_file()}
+        self.assertFalse([p for p in written if p.endswith((".exe", "out.lua", "AccountLink.lua", "macros-cache.txt"))], written)
+        for path in ("a/b", "a\\b/macros-cache.txt", "C:/macros-cache.txt", "../macros-cache.txt", "a/./c/macros-cache.txt"):
+            self.assertFalse(al.expected(path), path)
+
+    def test_names(self):
+        self.link_both()
+        id_ = al.load_config()["id"]
+        self.assertEqual(al.link(str(self.shared), "desktop"), 1)              # taken
+        self.assertEqual(al.link(str(self.shared), "../x"), 1)
+        self.assertEqual(al.link(str(self.shared / "nothing"), "laptop"), 1)
+        shutil.copy(str(self.own_file), str(self.shared / ("desktop (conflict)" + al.SUFFIX)))
+        self.assertEqual(al.link(str(self.shared), "Notebook"), 0)
+        self.assertEqual(sorted(p.name.split(".")[0] for p in self.shared.iterdir()), ["Notebook", "desktop", "desktop (conflict)"])
+        self.assertEqual(len([a for a in self.loaded()[1] if b"desktop" in a]), 2)
+        self.assertEqual(al.load_config()["id"], id_)
+        al.unlink()
+        self.assertFalse((self.shared / ("Notebook" + al.SUFFIX)).exists())
+        self.assertTrue(self.own_file.exists())
+        self.assertEqual(set(self.loaded()[1]), {b"ONE", b"2#1"})
+
+    def test_watch_notices_the_other_computer(self):
+        self.link_both()
+        shutil.copytree(REPO / "helper", self.addon / "helper")
+        settings = self.addon.parent / "AccountLink_Settings/Settings.lua"
+        process = subprocess.Popen([sys.executable, str(self.addon / "helper/account_link.py"), "watch"], stdout=subprocess.DEVNULL)
+        try:
+            time.sleep(4)
+            self.on(self.desktop)
+            self.save("FOUR", "OnlyMine", b'\r\nOnlyMineDB = {\r\n["four"] = 4444,\r\n}\r\n')
+            al.update()
+            self.wait(lambda: b"4444" in settings.read_bytes())
+        finally:
+            process.kill()
+            process.wait()
+
+    @unittest.skipUnless(shutil.which("luajit"), "luajit isn't installed")
+    def test_copy_same_account(self):
+        self.link_both()
+        out = subprocess.run(["luajit", str(REPO / "tests/computers.lua"), str(REPO / "Copy.lua"),
+                              str(self.addon.parent / "AccountLink_Settings/Settings.lua")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(out.returncode, 0, out.stdout.decode("utf-8", "replace"))
+
+    def request(self, folder, name="", at=100, account="ONE"):
+        self.save(account, "AccountLink", ('\r\nAccountLinkDB = {\r\n["link"] = {\r\n["folder"] = %s,\r\n["name"] = "%s",\r\n["at"] = %d,\r\n},\r\n}\r\n'
+                                           % (al.quote(str(folder).encode("utf-8")).decode(), name, at)).encode())
+
+    def computer(self):
+        data = self.loaded()[0]
+        block = data[data.index(b'["computer"] = '):data.index(b'["computers"] = ')]
+        return al.parse_value(block, block.index(b"{"))[0].plain()
+
+    def test_by_hand(self):
+        """The folder next to the addon, without any linking"""
+        for root, name in ((self.desktop, "desktop"), (self.laptop, "laptop")):
+            self.on(root)
+            al.save_config({"name": name, "id": name})
+            al.update()
+        self.assertNotIn(b"ONE (desktop)", self.loaded()[1])
+        there, here = (r / "Interface/AddOns/AccountLink_Settings/Computers" / ("desktop" + al.SUFFIX) for r in (self.desktop, self.laptop))
+        shutil.copy(str(there), str(here))
+        al.update()
+        self.assertIn(b"ONE (desktop)", self.loaded()[1])
+        # Of two files the one that was saved last counts, wherever it is
+        old = here.read_bytes()
+        self.link_both()
+        self.change(accounts={"ONE": {"saved": 2 ** 33, "characters": ["93/Ann-Archer"]}})
+        al.update()
+        self.assertEqual(self.loaded()[1][b"ONE (desktop)"][b"saved"], 2 ** 33)
+        # and an older one doesn't take over while the newer one is half there
+        self.own_file.write_bytes(b"half")
+        here.write_bytes(old)
+        al.update()
+        self.assertEqual(self.loaded()[1][b"ONE (desktop)"][b"saved"], 2 ** 33)
+
+    def test_set_in_the_game(self):
+        self.on(self.laptop)
+        self.request('"%s"' % self.shared, "travel")                           # quotes, as Windows copies a path
+        al.update()
+        computer = self.computer()
+        self.assertEqual((computer[b"name"], computer[b"folder"], computer[b"asked"]),
+                         (b"travel", str(self.shared.resolve()).encode("utf-8"), 100))
+        self.assertNotIn(b"problem", computer)
+        self.assertTrue((self.shared / ("travel" + al.SUFFIX)).exists())
+        al.link(str(self.shared), "laptop")                                   # the old request isn't repeated
+        self.assertEqual(self.computer()[b"name"], b"laptop")
+        self.request(self.shared / "nothing", at=101, account="2#1")          # from the other account
+        al.update()
+        self.assertIn(b"There's no folder", self.computer()[b"problem"])
+        self.assertEqual(self.computer()[b"name"], b"laptop")
+        self.assertFalse((self.shared / "nothing").exists())
+        for at, folder in enumerate(("some/where", "~nobody-here/x", "a\0b"), 102):
+            self.request(folder, at=at)
+            al.update()
+            self.assertIn(b"problem", self.computer(), folder)
+        self.request("", at=110)
+        al.update()
+        self.assertNotIn(b"folder", self.computer())
+        self.assertNotIn(b"problem", self.computer())
+        self.assertEqual(list(self.shared.iterdir()), [])
+
+    def addon_lists(self):
+        self.on(self.desktop)
+        self.install("Bars", "## Title: |cff00ff00Bars|r |TInterface\\\\x:16|t", "## Version: 2", "## Interface: 120107, 16001", "## X-Curse-Project-ID: 77")
+        self.install("Extra", "## Title: Extra & more", "## Version: 1")
+        self.install("Unlisted", "## Title: Unlisted")
+        self.install("Backup-v1", "## Title: Not seen by the game", toc="Other")
+        (self.desktop / "WTF/Account/ONE/93/Ann-Archer/AddOns.txt").write_bytes(
+            b"Bars: enabled\r\nExtra: enabled\r\nSame: disabled\r\nLongGone: enabled\r\nBlizzard_CombatText: enabled\r\n")
+        self.on(self.laptop)
+        self.install("Bars", "## Title: Bars", "## Version: 1")
+        self.install("Mine", "## Title: Mine")
+
+    def test_addon_lists(self):
+        self.addon_lists()
+        self.link_both()
+        data = self.loaded()[0]
+        blocks = [data[data.index(b'["%s"] = ' % a):data.index(b) if b else None] for a, b in ((b"computers", b'["used"] = '), (b"used", None))]
+        computers, used = (al.parse_value(b, b.index(b"{"))[0].plain() for b in blocks)
+        there = computers[b"desktop"]
+        self.assertEqual(there[b"Bars"], {b"title": b"Bars", b"version": b"2", b"url": b"https://www.curseforge.com/projects/77"})
+        self.assertNotIn(b"Backup-v1", there)
+        self.assertNotIn(b"AccountLink", there)
+        self.assertNotIn(b"Extra", computers[b""])
+        self.assertEqual(used[b"ONE (desktop)"][b"Ann-Archer"], {b"Bars": True, b"Extra": True, b"Same": False})
+        self.assertIn(b"Unlisted", there)
+        self.assertNotIn(b"Bo-Bank", used[b"ONE (desktop)"])                  # not known
+
+    def test_strange_addon_lists_are_cleaned(self):
+        clean = al.clean_addons({
+            "A": {"title": "|cffff0000Red|r\n|Hitem:1|hx|h" + "y" * 200, "version": 5, "url": "javascript:x"},
+            "B": {"title": "", "url": "https://example.com/|cff"}, "C": {"url": "https://example.com/a?b=1"}, "D": "text",
+            "../E": {}, "F/G": {}, "H|n": {}})
+        self.assertEqual(set(clean), {"A", "B", "C"})
+        self.assertEqual(clean["A"], {"title": "Redxh" + "y" * 75, "version": "", "url": ""})
+        self.assertEqual((clean["B"]["title"], clean["B"]["url"], clean["C"]["url"]), ("B", "", "https://example.com/a?b=1"))
+        for info, url in (({"x-wago-id": "ab1"}, "https://addons.wago.io/addons/ab1"), ({"x-wowi-id": "5"}, "https://www.wowinterface.com/downloads/info5"),
+                          ({"x-curse-project-id": "mob-info"}, "https://www.curseforge.com/wow/addons/mob-info"), ({}, "")):
+            self.assertEqual(al.link_to(info), url)
+
+    @unittest.skipUnless(shutil.which("luajit"), "luajit isn't installed")
+    def test_windows(self):
+        self.addon_lists()
+        self.link_both()
+        out = subprocess.run(["luajit", str(REPO / "tests/addons.lua"), str(REPO),
+                              str(self.addon.parent / "AccountLink_Settings/Settings.lua")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertEqual(out.returncode, 0, out.stdout.decode("utf-8", "replace"))
 
 

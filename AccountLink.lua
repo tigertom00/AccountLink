@@ -318,6 +318,8 @@ ev:SetScript("OnEvent", function()
     for _, name in ipairs({ "units", "characters", "off" }) do db[name] = db[name] or {} end
     Start()
     ns.UpdateButton()
+    if db.reopen then C_Timer.After(1, ns.Reopen) end
+    if db.link then ns.ReportLink() end
 end)
 
 function ns.Toggle(section)
@@ -333,6 +335,10 @@ SlashCmdList.ACCOUNTLINK = function(msg)
         ns.Report()
     elseif msg == "copy" then
         ns.ToggleCopy()
+    elseif msg == "addons" then
+        ns.ToggleAddons()
+    elseif msg == "computers" then
+        ns.ToggleComputers()
     elseif msg == "undo" then
         ns.AskUndo()
     elseif msg == "quiet" then
@@ -343,6 +349,6 @@ SlashCmdList.ACCOUNTLINK = function(msg)
     elseif msg == "button" then
         ns.ToggleButton()
     else
-        Print("/alink (status) | copy (another character's settings) | undo | button (minimap) | quiet | prices | bagsync | baganator | mail (turn each on or off)")
+        Print("/alink (status) | copy (another character's settings) | addons (compare them) | computers (share between them) | undo | button (minimap) | quiet | prices | bagsync | baganator | mail (turn each on or off)")
     end
 end

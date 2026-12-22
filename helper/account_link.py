@@ -5,7 +5,8 @@ It reads each account's saved addon files and writes what the others are missing
 into Data.lua in the AccountLink addon folder, which the game loads on every login
 and /reload. Every addon's settings go into a second folder, AccountLink_Settings,
 which the game only loads for /alink copy. The saved files themselves are never
-changed, and nothing leaves this computer.
+changed. Nothing leaves this computer, unless you link a folder that another program
+syncs: then the settings go there, for /alink copy on your other computers.
 
   account_link.py install          start with the computer, and start now
   account_link.py uninstall        undo that
@@ -13,10 +14,14 @@ changed, and nothing leaves this computer.
   account_link.py watch            keep updating until closed
   account_link.py status           show the accounts it found
   account_link.py ignore ACCOUNT   leave an account out ("include" brings it back)
+  account_link.py link FOLDER [--name NAME]
+                                   share settings with your other computers through a
+                                   folder that syncs between them ("unlink" stops it).
+                                   Also in the game: /alink computers
 
 Needs Python 3.8 or later and nothing else.
 """
-import argparse, hashlib, json, os, re, struct, subprocess, sys, time
+import argparse, hashlib, io, json, os, platform, re, shutil, struct, subprocess, sys, time, uuid, zipfile, zlib
 from pathlib import Path
 
 ADDON_DIR = Path(__file__).resolve().parent.parent       # .../Interface/AddOns/AccountLink
@@ -358,6 +363,7 @@ def packed(items):
 class Account:
     def __init__(self, folder):
         self.name, self.saved = folder.name, folder / "SavedVariables"
+        self.account, self.pc, self.saved_at, self.addons = folder.name, None, None, None    # see other_computers
         self.characters = {}             # First-Last -> folders, normally one
         for server in sorted(folder.iterdir()):
             if server.is_dir() and server.name != "SavedVariables":
@@ -377,16 +383,29 @@ class Account:
             return "saving" if self.path(addon).with_suffix(".lua.bak").exists() else None
 
 
-def ignored():
+def load_config():
     try:
-        return set(json.loads((state_dir() / "config.json").read_text("utf-8"))["ignore"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return set()
+        config = json.loads((state_dir() / "config.json").read_text("utf-8"))
+        return config if isinstance(config, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_config(config):
+    state_dir().mkdir(parents=True, exist_ok=True)
+    write(state_dir() / "config.json", json.dumps(config, indent=1).encode("utf-8"))
+
+
+def ignored():
+    return set(load_config().get("ignore") or ())
 
 
 def find_accounts(everything=False):
-    skip = set() if everything else ignored()
-    root, found = GAME / "WTF" / "Account", []
+    return accounts_in(GAME / "WTF" / "Account", set() if everything else ignored())
+
+
+def accounts_in(root, skip=()):
+    found = []
     if root.is_dir():
         for folder in sorted(root.iterdir()):
             if (folder / "SavedVariables").is_dir() and folder.name not in skip:
@@ -617,6 +636,16 @@ def digest(variables):
     return h.hexdigest()[:12].encode()
 
 
+INFO_LINE = re.compile(r"^##\s*(Title|Version|X-Curse-Project-ID|X-Wago-ID|X-WoWI-ID|X-Website|Interface)\s*:\s*(.*?)\s*$", re.M | re.I)
+MARKUP = re.compile(r"\|c[0-9a-fA-F]{8}|\|cn[^:|]*:|\|[TAH].*?\|[tah]|\|[rn]")
+LINK = re.compile(r"https?://[\w.-]+(:\d+)?(/[\w./?=&%#~+:@,-]*)?", re.A)
+
+
+def tocs(folder):
+    """Its description files: some have one for each version of the game"""
+    return [toc.read_text("utf-8", "replace") for toc in sorted(folder.glob("*.toc"))]
+
+
 def installed_addons():
     """Folder -> (group, account-wide variables, per-character variables)"""
     out = {}
@@ -624,14 +653,66 @@ def installed_addons():
         if folder.name in NO_SETTINGS or folder.name.startswith("Blizzard_") or not folder.is_dir():
             continue
         group, names = folder.name, {"savedvariables": set(), "savedvariablespercharacter": set()}
-        for toc in sorted(folder.glob("*.toc")):     # some have one for each version of the game
-            for key, value in TOC_LINE.findall(toc.read_text("utf-8", "replace")):
+        for toc in tocs(folder):
+            for key, value in TOC_LINE.findall(toc):
                 if key.lower() == "group":
                     group = value
                 else:
                     names[key.lower()].update(v for v in re.split(r"[,\s]+", value) if v)
         out[folder.name] = (group, names["savedvariables"], names["savedvariablespercharacter"])
     return out
+
+
+def link_to(info):
+    """Where an addon can be downloaded, or nothing if it doesn't say"""
+    curse, wago, wowi = (info.get(k, "") for k in ("x-curse-project-id", "x-wago-id", "x-wowi-id"))
+    if re.fullmatch(r"[\w-]+", curse, re.A):
+        return "https://www.curseforge.com/" + ("projects/" if curse.isdigit() else "wow/addons/") + curse
+    if re.fullmatch(r"\w+", wago, re.A):
+        return "https://addons.wago.io/addons/" + wago
+    if re.fullmatch(r"\d+", wowi, re.A):
+        return "https://www.wowinterface.com/downloads/info" + wowi
+    return info.get("x-website", "")
+
+
+def addon_list():
+    """The addons the game sees here: folder -> title, version, link"""
+    out = {}
+    for folder in sorted(ADDON_DIR.parent.iterdir()):
+        if folder.name in ("AccountLink", "AccountLink_Settings") or folder.name.startswith("Blizzard_") or not folder.is_dir():
+            continue
+        # The game only looks at files that are called like the folder
+        files = [t for t in sorted(folder.glob("*.toc")) if re.fullmatch(re.escape(folder.name) + r"([-_]\w+)?", t.stem, re.I)]
+        found = [{k.lower(): v for k, v in reversed(INFO_LINE.findall(t.read_text("utf-8", "replace")))} for t in files]
+        if found:
+            info = max(found, key=lambda i: re.search(r"\b16\d{3}\b", i.get("interface", "")) is not None)   # Forever's
+            out[folder.name] = {"title": info.get("title") or folder.name, "version": info.get("version", ""), "url": link_to(info)}
+    return clean_addons(out)
+
+
+def clean_addons(addons):
+    """Only short, plain texts and web addresses, as they can come from another computer"""
+    def plain(value, longest):
+        value = MARKUP.sub("", value) if isinstance(value, str) else ""
+        return "".join(c for c in value if c.isprintable() and c != "|").strip()[:longest]
+    out = {}
+    for folder, info in list(addons.items())[:5000]:
+        if isinstance(info, dict) and len(folder) <= 100 and not BAD_IN_PATH.search(folder) and "/" not in folder and folder.isprintable():
+            url = info.get("url")
+            out[folder] = {"title": plain(info.get("title"), 80) or folder, "version": plain(info.get("version"), 30),
+                           "url": url if isinstance(url, str) and len(url) <= 200 and LINK.fullmatch(url) else ""}
+    return out
+
+
+def addon_states(folder, addons):
+    """Which ones a character has on (True) and off. The game's list also has some that were removed
+    long ago, and lacks others that are installed: nothing is said about those. None without a list."""
+    try:
+        lines = (folder / "AddOns.txt").read_text("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    states = dict(line.rsplit(": ", 1) for line in lines if ": " in line)
+    return {name: states[name].strip() == "enabled" for name in sorted(addons) if name in states}
 
 
 def settings_file(path):
@@ -742,7 +823,43 @@ def game_settings(folder):
     return table(out)
 
 
-def build_settings(accounts):
+def last_saved(account):
+    if account.saved_at is not None:
+        return account.saved_at
+    stamps = [s[0] for s in (account.signature(a) for a in WATCHED) if isinstance(s, tuple)]
+    return max(stamps, default=0) // 10 ** 9
+
+
+def lua_text(value):
+    return quote(value.encode("utf-8", "replace"))
+
+
+def about_addons(accounts):
+    """Which addons there are on each computer, "" being this one, and which each character has on and off"""
+    computers, used = {"": addon_list()}, []
+    for account in accounts:
+        addons = computers.setdefault(account.pc or "", account.addons)
+        known = [(c, addon_states(folders[0], addons)) for c, folders in sorted(account.characters.items()) if len(folders) == 1]
+        used.append((account.name.encode("utf-8"), table(
+            (c.encode("utf-8"), lua({n.encode("utf-8"): is_on for n, is_on in states.items()})) for c, states in known if states is not None)))
+    listed = [(pc.encode("utf-8"), table((folder.encode("utf-8"), lua(
+        {k.encode(): info[k].encode("utf-8", "replace") for k in ("title", "version", "url")})) for folder, info in sorted(addons.items())))
+        for pc, addons in sorted(computers.items())]
+    return table(listed), table(used)
+
+
+def about_this_computer(problem):
+    config = load_config()
+    fields = [(b"name", lua_text(this_computer()[0])), (b"asked", b"%d" % (config.get("asked") or 0)),
+              (b"own", lua_text(str(shared_folders()[0])))]
+    if linked():
+        fields.append((b"folder", lua_text(str(linked()))))
+    if config.get("problem") or problem:
+        fields.append((b"problem", lua_text(config.get("problem") or problem)))
+    return table(fields)
+
+
+def build_settings(accounts, problem=None):
     problems = []
 
     def read(path):
@@ -773,10 +890,11 @@ def build_settings(accounts):
                 (b"shared", table(shared)), (b"own", table(own))]))
     listed = []
     for account in accounts:
-        stamps = [s[0] for s in (account.signature(a) for a in WATCHED) if isinstance(s, tuple)]
         names = b", ".join(quote(c.encode("utf-8")) for c in sorted(account.characters))
-        listed.append((account.name.encode("utf-8"), table([
-            (b"saved", b"%d" % (max(stamps, default=0) // 10 ** 9)), (b"characters", b"{" + names + b"}")])))
+        fields = [(b"saved", b"%d" % last_saved(account)), (b"characters", b"{" + names + b"}")]
+        if account.pc:
+            fields += [(b"account", quote(account.account.encode("utf-8"))), (b"pc", quote(account.pc.encode("utf-8")))]
+        listed.append((account.name.encode("utf-8"), table(fields)))
     game = []
     for account in accounts:
         own = [(c.encode("utf-8"), game_settings(folders[0])) for c, folders in sorted(account.characters.items()) if len(folders) == 1]
@@ -784,7 +902,8 @@ def build_settings(accounts):
             (b"shared", game_settings(account.saved.parent)), (b"own", table(own))])))
     body = table([
         (b"accounts", table(listed)), (b"game", table(game)),
-        (b"addons", table((g.encode("utf-8"), b"{" + b", ".join(parts) + b"}") for g, parts in sorted(groups.items())))])
+        (b"addons", table((g.encode("utf-8"), b"{" + b", ".join(parts) + b"}") for g, parts in sorted(groups.items()))),
+        (b"computer", about_this_computer(problem)), *zip((b"computers", b"used"), about_addons(accounts))])
     return b"-- Written by account_link.py. Holds your addons' saved data: don't share it.\n" \
            b"AccountLinkSettings = " + body + b"\n", len(groups), problems
 
@@ -796,15 +915,337 @@ def settings_toc():
             "## LoadOnDemand: 1\n## Dependencies: AccountLink\n\nSettings.lua\n").encode("utf-8")
 
 
-def update_settings(accounts):
+def update_settings(accounts, problem=None):
     folder = ADDON_DIR.parent / "AccountLink_Settings"
     folder.mkdir(exist_ok=True)
-    data, count, problems = build_settings(accounts)
+    data, count, problems = build_settings(accounts, problem)
     write(folder / "AccountLink_Settings.toc", settings_toc())
     if write(folder / "Settings.lua", data):
         log("Settings of %d addons are ready for /alink copy" % count)
     for problem in problems:
         log("Settings left out. %s" % problem)
+
+
+# --------------------------------------------------------------------------
+# Between computers. Each one keeps a zip with its settings in a folder that something
+# else syncs, such as Nextcloud or Syncthing, and reads those of the others. What comes
+# in ends up in a file the game runs, so only plain data gets through.
+# There's always a folder next to this addon, for files that are copied by hand.
+# --------------------------------------------------------------------------
+SUFFIX = ".accountlink.zip"
+SHARE_VERSION = 2
+MAX_UNPACKED = 200000000   # bytes
+GAME_FILES = {"bindings-cache.wtf", "macros-cache.txt", "config-cache.wtf", "chat-cache.txt",
+              "edit-mode-cache-account.txt", "edit-mode-cache-character.txt", "AddOns.txt"}
+PC_NAME = re.compile(r"\w[\w .-]{0,38}\w|\w")
+BAD_IN_PATH = re.compile(r'[\x00-\x1f<>:"\\|?*]|[. ]$')
+COMMENT = re.compile(rb'("(?:[^"\\]|\\.)*")|--\[\[.*?\]\]|--[^\n]*', re.S)
+RAW_NEWLINE = re.compile(rb'"(?:[^"\\\r\n]|\\.)*[\r\n]', re.S)
+UNREADABLE = (Unexpected, OSError, zipfile.BadZipFile, zlib.error, EOFError, KeyError, ValueError, TypeError,
+              AttributeError, RuntimeError)          # the last one includes a password and too deep a table
+
+
+def this_computer():
+    """Its name and id, chosen the first time"""
+    config = load_config()
+    if not (config.get("name") and config.get("id")):
+        config.setdefault("id", uuid.uuid4().hex)
+        name = re.sub(r"[^\w-]", "", platform.node().split(".")[0])[:40]
+        config["name"] = config.get("name") or (name if PC_NAME.fullmatch(name) else "computer")
+        save_config(config)
+    return config["name"], config["id"]
+
+
+def linked():
+    folder = load_config().get("folder")
+    return Path(folder) if folder else None
+
+
+def shared_folders():
+    own = ADDON_DIR.parent / "AccountLink_Settings" / "Computers"
+    return [own] + [f for f in (linked(),) if f and f != own]
+
+
+def read_manifest(z):
+    if z.getinfo("manifest.json").file_size > 1000000:
+        raise Unexpected("not a file of AccountLink")
+    manifest = json.loads(z.read("manifest.json").decode("utf-8"))
+    if manifest["version"] != SHARE_VERSION:
+        raise Unexpected("made by another version of AccountLink")
+    for account in need(manifest["accounts"], dict, "accounts").values():
+        need(account["saved"], int, "time")
+        for character in need(account["characters"], list, "characters"):
+            need(character, str, "character")
+    need(manifest["addons"], dict, "addons")
+    return manifest
+
+
+def manifest_of(path):
+    """What a computer's zip says about itself, or None if it can't be read"""
+    try:
+        with zipfile.ZipFile(str(path)) as z:
+            return read_manifest(z)
+    except UNREADABLE:
+        return None
+
+
+def other_zips():
+    """Name of the file -> where it is, for the other computers"""
+    own, out = (this_computer()[0] + SUFFIX).lower(), {}
+    for folder in shared_folders():
+        for path in sorted(folder.glob("*" + SUFFIX)) if folder.is_dir() else ():
+            if path.name.lower() != own:
+                out.setdefault(path.name, []).append(path)
+    return out
+
+
+def shared_signature():
+    """Changes when another computer's file does"""
+    out = []
+    try:
+        for paths in other_zips().values():
+            for path in paths:
+                st = path.stat()
+                out.append((str(path), st.st_mtime_ns, st.st_size))
+    except OSError:
+        pass
+    return out
+
+
+def last_of(manifest):
+    return max((a["saved"] for a in manifest["accounts"].values()), default=0)
+
+
+def export_files(accounts):
+    """Path in the zip -> contents, laid out as in WTF/Account"""
+    addons, out = [name + ".lua" for name in installed_addons()], {}
+
+    def add(folder, where):
+        for name in sorted(GAME_FILES) + ["SavedVariables/" + a for a in addons]:
+            path = folder / name
+            try:
+                if path.stat().st_size <= MAX_SETTINGS:
+                    out[where + "/" + name] = path.read_bytes()
+            except FileNotFoundError:
+                pass
+    for account in accounts:
+        add(account.saved.parent, account.name)
+        for folders in account.characters.values():
+            for folder in folders:
+                add(folder, "/".join((account.name, folder.parent.name, folder.name)))
+    return out
+
+
+def export(accounts):
+    """Put this computer's settings in the shared folders. Returns what's wrong, if anything."""
+    (name, id_), files, problem = this_computer(), export_files(accounts), None
+    listed = {a.name: ["%s/%s" % (f.parent.name, f.name) for _, fs in sorted(a.characters.items()) for f in fs] for a in accounts}
+    addons = addon_list()
+    h = hashlib.md5(json.dumps([listed, addons], sort_keys=True).encode("utf-8"))
+    for where, data in sorted(files.items()):
+        h.update(b"%s\0%d\0" % (where.encode("utf-8"), len(data)) + data)
+    manifest = {"version": SHARE_VERSION, "id": id_, "name": name, "contents": h.hexdigest(), "addons": addons,
+                "accounts": {a.name: {"saved": last_saved(a), "characters": listed[a.name]} for a in accounts}}
+    packed_ = None
+    shared_folders()[0].mkdir(parents=True, exist_ok=True)
+    for folder in shared_folders():
+        path = folder / (name + SUFFIX)
+        try:
+            if not folder.is_dir():
+                raise Unexpected("The folder %s isn't there now" % folder)
+            old = manifest_of(path) if path.exists() else None
+            if old and old.get("id") != id_:
+                raise Unexpected("Another computer is called %s too. Give this one another name" % name)
+            if old and old.get("contents") == manifest["contents"]:
+                continue
+            if packed_ is None:
+                buffer = io.BytesIO()
+                with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
+                    z.writestr("manifest.json", json.dumps(manifest))
+                    for where, data in sorted(files.items()):
+                        z.writestr(where, data)
+                packed_ = buffer.getvalue()
+            if write(path, packed_):
+                log("Settings for your other computers are in %s" % path)
+        except Unexpected as e:
+            problem = str(e)
+        except OSError as e:
+            problem = "The folder %s can't be written to: %s" % (folder, e.strerror or e)
+    if problem:
+        log(problem)
+    return problem
+
+
+def expected(where):
+    """Whether a path in a zip is one that export_files makes"""
+    parts = where.split("/")
+    if any(not p or BAD_IN_PATH.search(p) for p in parts):       # also . and ..
+        return False
+    if len(parts) > 2 and parts[-2] == "SavedVariables":
+        return len(parts) in (3, 5) and parts[-1].endswith(".lua") and parts[-1][:-4] not in NO_SETTINGS
+    return len(parts) in (2, 4) and parts[-1] in GAME_FILES
+
+
+def only_data(data):
+    """A saved file without its comments, once it's certain that it holds values and no code"""
+    data = COMMENT.sub(lambda m: m[1] or b" ", data)
+    for value in top_level(data).values():
+        if parse_value(value, 0)[1] != len(value):
+            raise Unexpected("more than a value")
+    # The game never writes a line break inside a text, and couldn't read it
+    if any(RAW_NEWLINE.match(m[0]) for m in STRING.finditer(data)):
+        raise Unexpected("a text over more than one line")
+    return data
+
+
+def unpack(path, target, stamp):
+    with zipfile.ZipFile(str(path)) as z:
+        manifest = read_manifest(z)
+        name = manifest["name"]
+        if not PC_NAME.fullmatch(name) or path.name != name + SUFFIX:
+            raise Unexpected("it's a copy of another file, or was renamed")
+        entries = [i for i in z.infolist() if i.filename != "manifest.json"]
+        if sum(i.file_size for i in entries) > MAX_UNPACKED or len(entries) > 50000:
+            raise Unexpected("it's too large")
+        fresh = target.with_name("%s.%d.tmp" % (target.name, os.getpid()))
+        try:
+            for account, info in manifest["accounts"].items():
+                # Characters too, as not all of them have files of their own
+                for where in [account + "/SavedVariables"] + ["%s/%s" % (account, c) for c in info["characters"]]:
+                    if expected(where + "/x.lua") or expected(where + "/macros-cache.txt"):
+                        (fresh / where).mkdir(parents=True, exist_ok=True)
+            for entry in entries:
+                where = entry.filename
+                if not expected(where) or where.split("/")[0] not in manifest["accounts"] or entry.file_size > MAX_SETTINGS:
+                    log("%s: %s was left out" % (path.name, ascii(where)))
+                    continue
+                data = z.read(entry)
+                if where.endswith(".lua"):
+                    try:
+                        data = only_data(data)
+                    except (Unexpected, ValueError, RecursionError) as e:
+                        log("%s: %s was left out. %s" % (path.name, where, e))
+                        continue
+                (fresh / where).parent.mkdir(parents=True, exist_ok=True)
+                (fresh / where).write_bytes(data)
+            fresh.mkdir(parents=True, exist_ok=True)
+            (fresh / "pc.json").write_text(json.dumps({
+                "stamp": stamp, "name": name, "accounts": manifest["accounts"], "addons": clean_addons(manifest["addons"])}), "utf-8")
+            if target.exists():
+                shutil.rmtree(str(target))
+            os.replace(str(fresh), str(target))
+        finally:
+            shutil.rmtree(str(fresh), ignore_errors=True)
+    log("Got the settings of %s" % name)
+
+
+def unpacked(folder):
+    try:
+        return json.loads((folder / "pc.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def other_computers():
+    """The accounts on the other computers. A file that can't be read, or a folder that isn't
+    there, leaves what came in before."""
+    root, zips = state_dir() / "pcs", other_zips()
+    folders = {hashlib.md5(name.encode("utf-8")).hexdigest()[:12]: paths for name, paths in zips.items()}
+    for key, paths in folders.items():
+        known = unpacked(root / key) or {}
+        found = [(last_of(m), str(p), p) for p, m in ((p, manifest_of(p)) for p in paths) if m]
+        newest = max(found)[2] if found else paths[0]
+        try:
+            if found and known.get("accounts") and len(found) < len(paths) and last_of(known) > max(found)[0]:
+                continue                     # the newer one is still being synced
+            st = newest.stat()
+            stamp = [SHARE_VERSION, str(newest), st.st_mtime_ns, st.st_size]
+            if known.get("stamp") != stamp:
+                unpack(newest, root / key, stamp)
+        except UNREADABLE as e:
+            log("%s can't be used now: %s" % (newest.name, ascii(str(e))[1:200]))
+    all_there, out = all(f.is_dir() for f in shared_folders()), []
+    for folder in sorted(root.iterdir()) if root.is_dir() else ():
+        if folder.suffix == ".tmp":
+            continue
+        if all_there and folder.name not in folders:
+            shutil.rmtree(str(folder), ignore_errors=True)
+            continue
+        pc = unpacked(folder)
+        for account in accounts_in(folder) if pc else ():
+            account.account, account.pc = account.name, pc["name"]
+            account.name = "%s (%s)" % (account.account, account.pc)
+            account.saved_at, account.addons = pc["accounts"][account.account]["saved"], pc["addons"]
+            out.append(account)
+    return out
+
+
+def set_link(folder, name):
+    """Share through this folder too, or only the one next to the addon if it's None, and call
+    this computer that. Returns what's wrong, if anything."""
+    old_name, id_ = this_computer()
+    config, old_folders, name = load_config(), shared_folders(), name or old_name
+    if not PC_NAME.fullmatch(name):
+        return "Use a shorter name, with only letters, numbers, spaces and - . _"
+    if folder:
+        try:
+            folder = Path(folder).expanduser()
+            if not folder.is_absolute():
+                return "Give the whole path of the folder, from the start"
+            folder = folder.resolve()
+            if not folder.is_dir():
+                return "There's no folder %s. Make it first, in a place that syncs with your other computers" % folder
+        except (OSError, ValueError, RuntimeError):
+            return "That isn't a folder"
+    for place in shared_folders()[:1] + ([folder] if folder else []):
+        there = manifest_of(place / (name + SUFFIX))
+        if there and there.get("id") != id_:
+            return ("Another computer is called %s already. Choose another name, or delete %s if it's from this one"
+                    % (name, place / (name + SUFFIX)))
+    config.update(folder=str(folder) if folder else None, name=name)
+    save_config(config)
+    for place in old_folders:                # what isn't used any more
+        path = place / (old_name + SUFFIX)
+        if (place not in shared_folders() or name.lower() != old_name.lower()) and (manifest_of(path) or {}).get("id") == id_:
+            path.unlink()
+
+
+def link(folder, name):
+    problem = set_link(os.path.abspath(os.path.expanduser(folder)), name)
+    if problem:
+        print(problem + ".")
+        return 1
+    save_config(dict(load_config(), problem=None))
+    print("Linked as %s. Do the same on your other computers, with their copy of this folder." % this_computer()[0])
+    update()
+    return 0
+
+
+def unlink():
+    set_link(None, None)
+    save_config(dict(load_config(), problem=None))
+    update()
+    print("No longer linked. This computer's settings are gone from the shared folder.")
+    return 0
+
+
+def asked_in_game(accounts):
+    """/alink computers: the addon leaves the folder and name in its saved data"""
+    newest = None
+    for account in accounts:
+        try:
+            db = Saved(account, "AccountLink").vars.get(b"AccountLinkDB")
+            asked = db.get(b"link") if isinstance(db, Table) else None
+            asked = asked.plain() if isinstance(asked, Table) else {}
+            if isinstance(asked.get(b"at"), int) and asked[b"at"] > (newest or {b"at": load_config().get("asked") or 0})[b"at"]:
+                newest = asked
+        except (Unexpected, OSError, ValueError, RecursionError):
+            pass
+    if newest:
+        folder, name = (text(v).strip() if isinstance(v, bytes) else "" for v in (newest.get(b"folder"), newest.get(b"name")))
+        problem = set_link(folder.strip("\"'") or None, name or None)
+        save_config(dict(load_config(), asked=newest[b"at"], problem=problem))
+        log(problem or "Set in the game: this is %s, sharing through %s" % (this_computer()[0], linked() or "no other folder"))
 
 
 # --------------------------------------------------------------------------
@@ -823,7 +1264,7 @@ def everything():
             if folder.is_dir():
                 for entry in os.scandir(str(folder)):
                     if entry.name.endswith((".lua", ".wtf", "macros-cache.txt", "chat-cache.txt",
-                                            "edit-mode-cache-account.txt", "edit-mode-cache-character.txt")):
+                                            "edit-mode-cache-account.txt", "edit-mode-cache-character.txt", "AddOns.txt")):
                         try:
                             st = os.stat(entry.path)
                             out[entry.path] = st.st_mtime_ns, st.st_size
@@ -878,16 +1319,18 @@ def update():
             log("Found %d account(s) in %s; there's nothing to share until there are two." % (len(notes), GAME))
     for addon, error in errors.items():
         log("%s was left out. %s" % (addon, error))
-    update_settings(accounts)
+    asked_in_game(accounts)
+    problem = export(accounts)
+    update_settings(accounts + other_computers(), problem)
 
 
 def watch():
     log("Watching %s" % GAME)
-    done = None
+    done = shared = None
     while True:
         try:
-            if signatures() != done or not (ADDON_DIR / "Data.lua").exists():
-                done = settle()
+            if signatures() != done or shared_signature() != shared or not (ADDON_DIR / "Data.lua").exists():
+                done, shared = settle(), shared_signature()
                 # In a process of its own, so this one stays small in between
                 subprocess.run([sys.executable, str(Path(__file__).resolve()), "update"],
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -971,6 +1414,12 @@ def status():
         print("%s%s: %s" % (account.name, " (ignored)" if account.name in skip else "", names))
     data = ADDON_DIR / "Data.lua"
     print("Data.lua: " + (time.strftime("%Y-%m-%d %H:%M", time.localtime(data.stat().st_mtime)) if data.exists() else "not written yet"))
+    print("This computer: %s" % this_computer()[0])
+    for folder in shared_folders():
+        print("Shared folder: %s%s" % (folder, "" if folder.is_dir() else " (not there now)"))
+    for name, paths in sorted(other_zips().items()):
+        saved = [last_of(m) for m in map(manifest_of, paths) if m]
+        print("  %s: %s" % (name[:-len(SUFFIX)], "saved " + time.strftime("%Y-%m-%d %H:%M", time.localtime(max(saved))) if saved else "can't be read"))
     print("Log: %s" % (state_dir() / "log.txt"))
     return 0
 
@@ -980,8 +1429,7 @@ def set_ignored(name, on):
         print("There's no account called %s. See: account_link.py status" % name)
         return 1
     names = ignored() | {name} if on else ignored() - {name}
-    state_dir().mkdir(parents=True, exist_ok=True)
-    (state_dir() / "config.json").write_text(json.dumps({"ignore": sorted(names)}, indent=1), "utf-8")
+    save_config(dict(load_config(), ignore=sorted(names)))
     update()
     return 0
 
@@ -989,14 +1437,19 @@ def set_ignored(name, on):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", nargs="?", default="update",
-                        choices=("update", "watch", "install", "uninstall", "status", "ignore", "include"))
-    parser.add_argument("account", nargs="?")
+                        choices=("update", "watch", "install", "uninstall", "status", "ignore", "include", "link", "unlink"))
+    parser.add_argument("account", nargs="?", metavar="ACCOUNT or FOLDER")
+    parser.add_argument("--name", help="what to call this computer, for link")
     args = parser.parse_args()
     if args.command in ("ignore", "include"):
         if not args.account:
             parser.error("which account?")
         return set_ignored(args.account, args.command == "ignore")
-    commands = {"update": update, "watch": watch, "install": install, "uninstall": uninstall, "status": status}
+    if args.command == "link":
+        if not args.account:
+            parser.error("which folder?")
+        return link(args.account, args.name)
+    commands = {"update": update, "watch": watch, "install": install, "uninstall": uninstall, "status": status, "unlink": unlink}
     try:
         result = commands[args.command]()
         return result if isinstance(result, int) else 0
