@@ -16,7 +16,7 @@
 --      shared = { [account] = file }, own = { [account] = { ["First-Last"] = file } }
 --    }, ... } }
 --  }, where file = { digest, function that returns the variables }
---  and game, see Game.lua
+--  and game, see Game.lua; computers and used, see Addons.lua; computer, see Computers.lua
 -------------------------------------------------------------------------------
 local _, ns = ...
 
@@ -218,6 +218,7 @@ StaticPopupDialogs["ACCOUNTLINK_CONFIRM"] = {
 }
 
 local function Ask(text, action) StaticPopup_Show("ACCOUNTLINK_CONFIRM", text, nil, action) end
+ns.Ask = Ask
 
 function ns.AskUndo()
     local undo = ns.db.undo
@@ -292,21 +293,30 @@ local function Refresh()
             if not there then ticked[title] = nil end
         end
     end
+    for _, item in ipairs(items) do
+        item.dim, item.right, item.ticked = item.status == "off", STATUS[item.status], ticked[item.title] or false
+    end
     list:SetItems(items)
+    local _, count = ns.CompareAddons()
+    win.addons:SetText(count and count > 0 and ("Addons (%d)..."):format(count) or "Addons...")
+    if ns.RefreshAddons then ns.RefreshAddons() end
     win.source:SetText(("%s, saved %s"):format(Source(), date("%d.%m %H:%M", settings.accounts[from.account].saved)))
     win.undo:SetEnabled(ns.db.undo ~= nil)
 end
 
-local function Text(parent, font, justify)
+function ns.CreateText(parent, font, justify)
     local fs = parent:CreateFontString(nil, "OVERLAY", font or "GameFontHighlightSmall")
     fs:SetJustifyH(justify or "LEFT")
     fs:SetWordWrap(false)
     return fs
 end
+local Text = ns.CreateText
 
-local function CreateList(parent)
+-- A list with a scroll bar. Items are { title, right = text, dim, ticked }; ticked is nil without a box.
+function ns.CreateList(parent, count, OnClick)
     local l = CreateFrame("Frame", nil, parent)
     l.items, l.offset, l.rows = {}, 0, {}
+    l:SetHeight(count * ROW)
     l:EnableMouseWheel(true)
     local bar = CreateFrame("Slider", nil, l)
     bar:SetPoint("TOPRIGHT")
@@ -321,7 +331,7 @@ local function CreateList(parent)
     bar:SetObeyStepOnDrag(true)
     bar:SetValue(0)
 
-    for i = 1, ROWS do
+    for i = 1, count do
         local row = CreateFrame("Button", nil, l)
         row:SetHeight(ROW)
         row:SetPoint("TOPLEFT", 0, -(i - 1) * ROW)
@@ -335,11 +345,10 @@ local function CreateList(parent)
         row.name = Text(row)
         row.name:SetPoint("LEFT", 26, 0)
         row.name:SetWidth(200)
-        row.status = Text(row, nil, "RIGHT")
-        row.status:SetPoint("RIGHT", -4, 0)
+        row.right = Text(row, nil, "RIGHT")
+        row.right:SetPoint("RIGHT", -4, 0)
         row:SetScript("OnClick", function(self)
-            if self.item.status == "off" then return end
-            ticked[self.item.title] = not ticked[self.item.title] or nil
+            OnClick(self.item)
             l:Paint()
         end)
         l.rows[i] = row
@@ -351,17 +360,18 @@ local function CreateList(parent)
             row.item = item
             row:SetShown(item ~= nil)
             if item then
-                row.box:SetTexture(ticked[item.title] and "Interface\\Buttons\\UI-CheckBox-Check" or "Interface\\Buttons\\UI-CheckBox-Up")
-                row.box:SetAlpha(item.status == "off" and 0.3 or 1)
+                row.box:SetShown(item.ticked ~= nil)
+                row.box:SetTexture(item.ticked and "Interface\\Buttons\\UI-CheckBox-Check" or "Interface\\Buttons\\UI-CheckBox-Up")
+                row.box:SetAlpha(item.dim and 0.3 or 1)
                 row.name:SetText(item.title)
-                row.name:SetAlpha(item.status == "off" and 0.4 or 1)
-                row.status:SetText(STATUS[item.status])
+                row.name:SetAlpha(item.dim and 0.4 or 1)
+                row.right:SetText(item.right)
             end
         end
     end
     function l:SetItems(items)
         self.items = items
-        local max = math.max(0, #items - ROWS)
+        local max = math.max(0, #items - count)
         self.offset = math.min(self.offset, max)
         bar:SetMinMaxValues(0, max)
         bar:SetValue(self.offset)
@@ -398,54 +408,68 @@ local function PickSource(owner)
     end)
 end
 
-local function Button(text, width, onClick)
-    local b = CreateFrame("Button", nil, win, "UIPanelButtonTemplate")
+function ns.CreateButton(parent, text, width, onClick)
+    local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
     b:SetSize(width, 24)
     b:SetText(text)
     b:SetScript("OnClick", onClick)
     return b
 end
 
-local function Build()
-    win = CreateFrame("Frame", "AccountLinkCopy", UIParent, "BackdropTemplate")
-    win:SetSize(460, 92 + ROWS * ROW + 46)
-    win:SetPoint("CENTER")
-    win:SetFrameStrata("HIGH")
-    win:SetToplevel(true)
-    win:SetClampedToScreen(true)
-    win:SetMovable(true)
-    win:EnableMouse(true)
-    win:RegisterForDrag("LeftButton")
-    win:SetScript("OnDragStart", win.StartMoving)
-    win:SetScript("OnDragStop", win.StopMovingOrSizing)
-    win:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
-    win:SetBackdropColor(0.04, 0.05, 0.06, 0.95)
-    win:SetBackdropBorderColor(0, 0, 0, 1)
-    win:Hide()
-    table.insert(UISpecialFrames, "AccountLinkCopy") -- Escape closes it
+function ns.CreateWindow(name, title, width, height)
+    local w = CreateFrame("Frame", name, UIParent, "BackdropTemplate")
+    w:SetSize(width, height)
+    w:SetPoint("CENTER")
+    w:SetFrameStrata("HIGH")
+    w:SetToplevel(true)
+    w:SetClampedToScreen(true)
+    w:SetMovable(true)
+    w:EnableMouse(true)
+    w:RegisterForDrag("LeftButton")
+    w:SetScript("OnDragStart", w.StartMoving)
+    w:SetScript("OnDragStop", w.StopMovingOrSizing)
+    w:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
+    w:SetBackdropColor(0.04, 0.05, 0.06, 0.95)
+    w:SetBackdropBorderColor(0, 0, 0, 1)
+    w:Hide()
+    table.insert(UISpecialFrames, name) -- Escape closes it
 
-    local heading = Text(win, "GameFontNormalLarge")
+    local heading = Text(w, "GameFontNormalLarge")
     heading:SetPoint("TOPLEFT", 14, -12)
-    heading:SetText("Copy settings")
+    heading:SetText(title)
     heading:SetTextColor(ACCENT[1], ACCENT[2], ACCENT[3])
-    CreateFrame("Button", nil, win, "UIPanelCloseButton"):SetPoint("TOPRIGHT", -2, -2)
+    CreateFrame("Button", nil, w, "UIPanelCloseButton"):SetPoint("TOPRIGHT", -2, -2)
+    return w
+end
 
+local function Build()
+    win = ns.CreateWindow("AccountLinkCopy", "Copy settings", 460, 92 + ROWS * ROW + 76)
     local label = Text(win)
     label:SetPoint("TOPLEFT", 14, -48)
     label:SetText("From:")
     win.source = Text(win, "GameFontNormal")
     win.source:SetPoint("LEFT", label, "RIGHT", 6, 0)
-    Button("Change", 80, PickSource):SetPoint("TOPRIGHT", -14, -42)
+    ns.CreateButton(win, "Change", 80, PickSource):SetPoint("TOPRIGHT", -14, -42)
 
-    list = CreateList(win)
+    list = ns.CreateList(win, ROWS, function(item)
+        if item.dim then return end
+        item.ticked = not item.ticked
+        ticked[item.title] = item.ticked or nil
+    end)
     list:SetPoint("TOPLEFT", 14, -80)
-    list:SetSize(432, ROWS * ROW)
+    list:SetWidth(432)
 
-    Button("Copy and reload", 150, AskCopy):SetPoint("BOTTOMLEFT", 14, 14)
-    win.undo = Button("Undo last copy", 150, ns.AskUndo)
+    win.addons = ns.CreateButton(win, "Addons...", 150, function() ns.ToggleAddons() end)
+    win.addons:SetPoint("BOTTOMLEFT", 14, 44)
+    ns.CreateButton(win, "Computers...", 150, function() ns.ToggleComputers() end):SetPoint("BOTTOMRIGHT", -14, 44)
+    ns.CreateButton(win, "Copy and reload", 150, AskCopy):SetPoint("BOTTOMLEFT", 14, 14)
+    win.undo = ns.CreateButton(win, "Undo last copy", 150, ns.AskUndo)
     win.undo:SetPoint("BOTTOMRIGHT", -14, 14)
     win:SetScript("OnShow", Refresh)
 end
+
+-- What the helper wrote, and the character that's chosen
+function ns.Chosen() return settings, from end
 
 function ns.LoadSettings()
     if settings then return true end
@@ -501,4 +525,16 @@ function ns.ToggleCopy()
     end
     if not win then Build() end
     win:Show()
+end
+
+-- After a reload from one of the other windows: carry on where you were
+function ns.Reopen()
+    local reopen = ns.db.reopen
+    ns.db.reopen = nil
+    if not reopen or not ns.LoadSettings() then return end
+    local account = settings.accounts[reopen.account]
+    for _, character in ipairs(account and account.characters or {}) do
+        if character == reopen.character then ns.ChooseSource(reopen.account, character) end
+    end
+    if not (win and win:IsShown()) then ns.ToggleCopy() end
 end

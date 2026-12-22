@@ -452,6 +452,111 @@ class BetweenComputersTest(GameFolder):
                               str(self.addon.parent / "AccountLink_Settings/Settings.lua")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertEqual(out.returncode, 0, out.stdout.decode("utf-8", "replace"))
 
+    def request(self, folder, name="", at=100, account="ONE"):
+        self.save(account, "AccountLink", ('\r\nAccountLinkDB = {\r\n["link"] = {\r\n["folder"] = %s,\r\n["name"] = "%s",\r\n["at"] = %d,\r\n},\r\n}\r\n'
+                                           % (al.quote(str(folder).encode("utf-8")).decode(), name, at)).encode())
+
+    def computer(self):
+        data = self.loaded()[0]
+        block = data[data.index(b'["computer"] = '):data.index(b'["computers"] = ')]
+        return al.parse_value(block, block.index(b"{"))[0].plain()
+
+    def test_by_hand(self):
+        """The folder next to the addon, without any linking"""
+        for root, name in ((self.desktop, "desktop"), (self.laptop, "laptop")):
+            self.on(root)
+            al.save_config({"name": name, "id": name})
+            al.update()
+        self.assertNotIn(b"ONE (desktop)", self.loaded()[1])
+        there, here = (r / "Interface/AddOns/AccountLink_Settings/Computers" / ("desktop" + al.SUFFIX) for r in (self.desktop, self.laptop))
+        shutil.copy(str(there), str(here))
+        al.update()
+        self.assertIn(b"ONE (desktop)", self.loaded()[1])
+        # Of two files the one that was saved last counts, wherever it is
+        old = here.read_bytes()
+        self.link_both()
+        self.change(accounts={"ONE": {"saved": 2 ** 33, "characters": ["93/Ann-Archer"]}})
+        al.update()
+        self.assertEqual(self.loaded()[1][b"ONE (desktop)"][b"saved"], 2 ** 33)
+        # and an older one doesn't take over while the newer one is half there
+        self.own_file.write_bytes(b"half")
+        here.write_bytes(old)
+        al.update()
+        self.assertEqual(self.loaded()[1][b"ONE (desktop)"][b"saved"], 2 ** 33)
+
+    def test_set_in_the_game(self):
+        self.on(self.laptop)
+        self.request('"%s"' % self.shared, "travel")                           # quotes, as Windows copies a path
+        al.update()
+        computer = self.computer()
+        self.assertEqual((computer[b"name"], computer[b"folder"], computer[b"asked"]),
+                         (b"travel", str(self.shared.resolve()).encode("utf-8"), 100))
+        self.assertNotIn(b"problem", computer)
+        self.assertTrue((self.shared / ("travel" + al.SUFFIX)).exists())
+        al.link(str(self.shared), "laptop")                                   # the old request isn't repeated
+        self.assertEqual(self.computer()[b"name"], b"laptop")
+        self.request(self.shared / "nothing", at=101, account="2#1")          # from the other account
+        al.update()
+        self.assertIn(b"There's no folder", self.computer()[b"problem"])
+        self.assertEqual(self.computer()[b"name"], b"laptop")
+        self.assertFalse((self.shared / "nothing").exists())
+        for at, folder in enumerate(("some/where", "~nobody-here/x", "a\0b"), 102):
+            self.request(folder, at=at)
+            al.update()
+            self.assertIn(b"problem", self.computer(), folder)
+        self.request("", at=110)
+        al.update()
+        self.assertNotIn(b"folder", self.computer())
+        self.assertNotIn(b"problem", self.computer())
+        self.assertEqual(list(self.shared.iterdir()), [])
+
+    def addon_lists(self):
+        self.on(self.desktop)
+        self.install("Bars", "## Title: |cff00ff00Bars|r |TInterface\\\\x:16|t", "## Version: 2", "## Interface: 120107, 16001", "## X-Curse-Project-ID: 77")
+        self.install("Extra", "## Title: Extra & more", "## Version: 1")
+        self.install("Unlisted", "## Title: Unlisted")
+        self.install("Backup-v1", "## Title: Not seen by the game", toc="Other")
+        (self.desktop / "WTF/Account/ONE/93/Ann-Archer/AddOns.txt").write_bytes(
+            b"Bars: enabled\r\nExtra: enabled\r\nSame: disabled\r\nLongGone: enabled\r\nBlizzard_CombatText: enabled\r\n")
+        self.on(self.laptop)
+        self.install("Bars", "## Title: Bars", "## Version: 1")
+        self.install("Mine", "## Title: Mine")
+
+    def test_addon_lists(self):
+        self.addon_lists()
+        self.link_both()
+        data = self.loaded()[0]
+        blocks = [data[data.index(b'["%s"] = ' % a):data.index(b) if b else None] for a, b in ((b"computers", b'["used"] = '), (b"used", None))]
+        computers, used = (al.parse_value(b, b.index(b"{"))[0].plain() for b in blocks)
+        there = computers[b"desktop"]
+        self.assertEqual(there[b"Bars"], {b"title": b"Bars", b"version": b"2", b"url": b"https://www.curseforge.com/projects/77"})
+        self.assertNotIn(b"Backup-v1", there)
+        self.assertNotIn(b"AccountLink", there)
+        self.assertNotIn(b"Extra", computers[b""])
+        self.assertEqual(used[b"ONE (desktop)"][b"Ann-Archer"], {b"Bars": True, b"Extra": True, b"Same": False})
+        self.assertIn(b"Unlisted", there)
+        self.assertNotIn(b"Bo-Bank", used[b"ONE (desktop)"])                  # not known
+
+    def test_strange_addon_lists_are_cleaned(self):
+        clean = al.clean_addons({
+            "A": {"title": "|cffff0000Red|r\n|Hitem:1|hx|h" + "y" * 200, "version": 5, "url": "javascript:x"},
+            "B": {"title": "", "url": "https://example.com/|cff"}, "C": {"url": "https://example.com/a?b=1"}, "D": "text",
+            "../E": {}, "F/G": {}, "H|n": {}})
+        self.assertEqual(set(clean), {"A", "B", "C"})
+        self.assertEqual(clean["A"], {"title": "Redxh" + "y" * 75, "version": "", "url": ""})
+        self.assertEqual((clean["B"]["title"], clean["B"]["url"], clean["C"]["url"]), ("B", "", "https://example.com/a?b=1"))
+        for info, url in (({"x-wago-id": "ab1"}, "https://addons.wago.io/addons/ab1"), ({"x-wowi-id": "5"}, "https://www.wowinterface.com/downloads/info5"),
+                          ({"x-curse-project-id": "mob-info"}, "https://www.curseforge.com/wow/addons/mob-info"), ({}, "")):
+            self.assertEqual(al.link_to(info), url)
+
+    @unittest.skipUnless(shutil.which("luajit"), "luajit isn't installed")
+    def test_windows(self):
+        self.addon_lists()
+        self.link_both()
+        out = subprocess.run(["luajit", str(REPO / "tests/addons.lua"), str(REPO),
+                              str(self.addon.parent / "AccountLink_Settings/Settings.lua")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(out.returncode, 0, out.stdout.decode("utf-8", "replace"))
+
 
 if __name__ == "__main__":
     unittest.main()

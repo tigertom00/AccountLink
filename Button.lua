@@ -15,6 +15,8 @@ local function ShowMenu(owner)
     MenuUtil.CreateContextMenu(owner, function(_, root)
         root:CreateTitle("AccountLink")
         root:CreateButton("Copy settings...", ns.ToggleCopy)
+        root:CreateButton("Compare addons...", ns.ToggleAddons)
+        root:CreateButton("Computers...", ns.ToggleComputers)
         if db.undo then root:CreateButton("Undo last copy...", ns.AskUndo) end
         root:CreateButton("Reload the interface", function() ReloadUI() end)
         root:CreateDivider()

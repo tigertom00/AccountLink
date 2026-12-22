@@ -48,6 +48,8 @@ The game only saves and reads addon data on logout, login and `/reload`. So afte
 | `/alink` | Show how fresh the other accounts' data is |
 | `/alink copy` | Copy addon settings, key bindings, macros, options, chat windows and Edit Mode layout from another character |
 | `/alink undo` | Undo the last copy |
+| `/alink addons` | Compare addons with another character's, and turn them on or off |
+| `/alink computers` | Share settings with your other computers |
 | `/alink button` | Hide or show the minimap button |
 | `/alink quiet` | Turn the message at login off or on |
 | `/alink prices`, `bagsync`, `baganator` or `mail` | Turn that part off or on for this account |
@@ -74,9 +76,10 @@ The game only saves and reads addon data on logout, login and `/reload`. So afte
 `/alink copy` can also take settings from your other computers, for example from your desktop to your laptop. It works for the same account on both, and for different ones. You need a folder that syncs between them, with Nextcloud, Syncthing, Dropbox or anything like it.
 
 1. Install AccountLink and its helper on each computer.
-2. Make a folder for it in the synced one, and link it on each computer, with a name of its own:
-   `python3 helper/account_link.py link ~/Nextcloud/AccountLink --name laptop`
-   (on Windows `python` instead of `python3`)
+2. Make a folder for it in the synced one.
+3. In the game, type `/alink computers`. Fill in the whole path of that folder and a name for the computer, and press **Save and reload**. Do this on each computer.
+
+You can also do that outside the game: `python3 helper/account_link.py link ~/Nextcloud/AccountLink --name laptop` (on Windows `python` instead of `python3`).
 
 Then, to take over settings:
 
@@ -84,14 +87,24 @@ Then, to take over settings:
 2. Wait about 15 seconds on the other one, then `/reload` there
 3. `/alink copy`, and pick a character under `ACCOUNT (computer)`
 
+**No syncing?** Each computer always keeps its file in `Interface/AddOns/AccountLink_Settings/Computers`, called `<name>.accountlink.zip`. Copy it to the same folder on the other computer, with a USB stick for example. The two need different names.
+
 - Nothing changes until you copy, and `/alink undo` works as usual.
 - For the same account, what's stored under your characters' names comes from the other computer too. Pick the character you're on to get all of its own settings.
-- Addons have to be installed on both computers; only their settings are copied.
 - A laptop and a desktop often differ in resolution or UI scale, and then window positions don't match.
-- Prices, items and characters aren't shared between computers, only settings.
+- Prices, items and characters aren't shared between computers, only settings and which addons you use.
 - Keep the folder private: it holds your account names, characters, macros and addon settings. Accounts you `ignore` are left out.
 - If your sync program only downloads files when they're opened, set the folder to stay on the computer.
-- `status` shows the other computers, and `unlink` stops it and removes this computer's file. No syncing? Link any folder, and carry the `.accountlink.zip` files between those folders yourself.
+- **Stop syncing** in the same window, or `unlink`, removes this computer's file from the synced folder.
+
+## Using the same addons
+
+Settings can only be copied for addons that are installed and turned on. **Addons...** in the copy window, or `/alink addons`, compares yours with those of the character you chose:
+
+- **On there, off here** is ticked already, and **off there, on here** isn't. **Apply and reload** turns the ticked ones on or off for this character only. The copy window then comes back, so you can copy their settings.
+- **Not installed here**: click it for the address to download it from. An addon can't download anything itself. If the other addon doesn't say where it's from, you get a search on CurseForge.
+- Different versions are shown too, as settings from another version don't always work.
+- **Put back** turns everything on and off as it was before.
 
 ## Good to know
 

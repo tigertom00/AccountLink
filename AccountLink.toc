@@ -14,4 +14,6 @@ AccountLink.lua
 Button.lua
 Game.lua
 Copy.lua
+Addons.lua
+Computers.lua
 Data.lua
