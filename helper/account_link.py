@@ -1324,11 +1324,34 @@ def update():
     update_settings(accounts + other_computers(), problem)
 
 
+def version_of_this():
+    try:
+        st = os.stat(__file__)
+        return st.st_mtime_ns, st.st_size, st.st_ino
+    except OSError:                          # an addon manager is replacing the folder
+        return None
+
+
+def restart():
+    """Go on with the new version of this file"""
+    log("AccountLink was updated, starting the new version")
+    command = [sys.executable, str(Path(__file__).resolve()), "watch"]
+    if os.name == "nt":                      # there, exec doesn't handle spaces in a path
+        subprocess.Popen(command, creationflags=subprocess.CREATE_NO_WINDOW)
+        sys.exit(0)
+    os.execv(command[0], command)
+
+
 def watch():
     log("Watching %s" % GAME)
     done = shared = None
+    started = seen = version_of_this()
     while True:
         try:
+            now = version_of_this()
+            if now and now != started and now == seen:       # and it's no longer being written
+                restart()
+            seen = now
             if signatures() != done or shared_signature() != shared or not (ADDON_DIR / "Data.lua").exists():
                 done, shared = settle(), shared_signature()
                 # In a process of its own, so this one stays small in between

@@ -1,6 +1,6 @@
 """Runs the helper on a made-up game folder with three accounts, and, where luajit
 is installed, loads the result into the addon (tests/addon.lua)."""
-import json, os, shutil, subprocess, sys, tempfile, time, unittest, zipfile
+import json, os, shutil, signal, subprocess, sys, tempfile, time, unittest, zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -146,6 +146,30 @@ class HelperTest(GameFolder):
         self.assertEqual(set(one[b"bagsync"]), {b"Forever PvE", b"Forever Hardcore"})
         self.assertEqual(one[b"mail"][b"Eve Elf"][b"ruleset"], b"hc")
         self.assertEqual(len(three[b"bagsync"][b"Forever PvE"]), 4)
+
+    def test_watch_goes_on_with_a_new_version(self):
+        script = self.addon / "helper/account_link.py"
+        shutil.copytree(REPO / "helper", script.parent)
+        marker = self.root / "new version"
+        code = script.read_text("utf-8")
+        process = subprocess.Popen([sys.executable, str(script), "watch"], stdout=subprocess.DEVNULL)
+        pid = None
+        try:
+            self.wait(lambda: (self.addon / "Data.lua").exists())
+            shutil.rmtree(self.addon)                                        # as an addon manager does it
+            script.parent.mkdir(parents=True)
+            shutil.copy(str(REPO / "AccountLink.toc"), str(self.addon))
+            script.write_text(code.replace('if __name__ == "__main__":', 'if "watch" in sys.argv:\n    Path(%s).write_text(str(os.getpid()))\n'
+                                           'if __name__ == "__main__":' % ascii(str(marker))), "utf-8")
+            self.wait(lambda: marker.exists() and marker.read_text())
+            pid = int(marker.read_text())
+            self.wait(lambda: (self.addon / "Data.lua").exists())
+        finally:
+            process.kill()
+            process.wait()
+            if pid and pid != process.pid:
+                os.kill(pid, signal.SIGTERM)
+                time.sleep(0.5)
 
     def test_ignored_account(self):
         al.set_ignored("2#1", True)

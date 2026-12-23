@@ -24,7 +24,8 @@ The helper also prepares the settings for `/alink copy`. It never changes your s
 
 Close the game first. It only finds new addons when it starts.
 
-1. Download this repository and put it in `World of Warcraft/_forever_/Interface/AddOns/`. The folder has to be called `AccountLink`, not `AccountLink-main`.
+1. In [WowUp](https://wowup.io), choose **Get Addons**, **Install from URL**, and paste `https://github.com/tigertom00/AccountLink`. It then updates AccountLink too, and the helper goes on with the new version by itself.
+   Or download the zip of the [latest release](https://github.com/tigertom00/AccountLink/releases/latest) and unpack it in `World of Warcraft/_forever_/Interface/AddOns/`.
 2. Start the helper:
    - **Windows:** install [Python](https://www.python.org/downloads/), then double-click `Install on Windows.bat` in the `helper` folder.
    - **Linux:** run `python3 helper/account_link.py install`. It needs systemd.

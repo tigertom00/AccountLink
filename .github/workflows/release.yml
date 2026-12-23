@@ -1,0 +1,40 @@
+# Raise "## Version:" in the .toc and push: this makes a release of it, with the zip that
+# addon managers such as WowUp install. Any other push does nothing.
+name: release
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+concurrency: release
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_OAUTH: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: version
+        run: |
+          version=$(sed -n 's/^## *Version: *//p' "${GITHUB_REPOSITORY#*/}.toc" | tr -d '\r' | head -1)
+          [[ $version =~ ^[0-9A-Za-z._-]+$ ]] || { echo "No usable version in the .toc: '$version'"; exit 1; }
+          files=$(gh release view "v$version" --json assets --jq '.assets | length' || echo 0)
+          echo "v$version has $files files"
+          if [ "$files" = 0 ]; then echo "tag=v$version" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.version.outputs.tag
+        uses: actions/checkout@v5
+        with:
+          repository: BigWigsMods/packager
+          ref: 01e8631a69c69d7654c788d152630d5fed9e3812 # v2.7.0
+          path: .packager
+      - if: steps.version.outputs.tag
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          git tag -f "$TAG"
+          git push -f origin "refs/tags/$TAG"
+          # As if the tag was pushed: the packager doesn't make releases for a branch
+          GITHUB_REF="refs/tags/$TAG" GITHUB_REF_NAME="$TAG" bash .packager/release.sh

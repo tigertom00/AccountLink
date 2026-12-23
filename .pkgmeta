@@ -1,0 +1,4 @@
+package-as: AccountLink
+
+ignore:
+  - tests
