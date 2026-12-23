@@ -1,0 +1,15 @@
+# By hand only (Actions, "test on a Mac", Run workflow): GitHub often has no Mac available,
+# and then the whole test run counts as failed.
+name: test on a Mac
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  helper:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+      - run: python tests/test_helper.py -v

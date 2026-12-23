@@ -7,10 +7,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest]
         python: ["3.8", "3.x"]
         exclude:
-          - { os: macos-latest, python: "3.8" }
           - { os: ubuntu-latest, python: "3.8" }
         include:
           - { os: ubuntu-24.04, python: "3.8" } # newer ones don't have it
