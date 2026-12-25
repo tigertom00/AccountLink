@@ -13,9 +13,9 @@ local broker
 local function Money(copper)
     local g, s, c = math.floor(copper / 10000), math.floor(copper % 10000 / 100), copper % 100
     local gold = BreakUpLargeNumbers and BreakUpLargeNumbers(g) or tostring(g)
-    if g > 0 then return ("%s|cffffd700g|r %02d|cffc7c7cfs|r %02d|cffeda55fc|r"):format(gold, s, c) end
-    if s > 0 then return ("%d|cffc7c7cfs|r %02d|cffeda55fc|r"):format(s, c) end
-    return ("%d|cffeda55fc|r"):format(c)
+    if g > 0 then return ("|cffffd700%sg|r |cffc7c7cf%02ds|r |cffeda55f%02dc|r"):format(gold, s, c) end
+    if s > 0 then return ("|cffc7c7cf%ds|r |cffeda55f%02dc|r"):format(s, c) end
+    return ("|cffeda55f%dc|r"):format(c)
 end
 
 -- { [character] = { name, class, money, account } }, with "First-Last" as in ns.owners.
