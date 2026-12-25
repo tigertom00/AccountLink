@@ -11,6 +11,7 @@
 --    prices = { [auction house] = { packed, ... } }
 --    bagsync = { [realm] = { [name] = unit } }, syndicator = { [key] = character }
 --    mail = { [name] = { ruleset, info } }
+--    instances = { [account] = { runs, chars, weekly } }
 --  }
 --  A missing section means "couldn't be read": leave what's there alone.
 -------------------------------------------------------------------------------
@@ -22,8 +23,9 @@ local PER_FRAME = 1000
 local db, data
 local report = {}
 
-local SECTIONS = { prices = "Auctionator prices", bagsync = "BagSync", baganator = "Baganator", mail = "ForeverMail" }
-local SECTION_ORDER = { "prices", "bagsync", "baganator", "mail" }
+local SECTIONS = { prices = "Auctionator prices", bagsync = "BagSync", baganator = "Baganator", mail = "ForeverMail",
+    instances = "InstanceTimer" }
+local SECTION_ORDER = { "prices", "bagsync", "baganator", "mail", "instances" }
 ns.SECTIONS, ns.SECTION_ORDER = SECTIONS, SECTION_ORDER
 local function Off(section) return db.off[section] end
 
@@ -230,6 +232,15 @@ local function LinkMail()
 end
 
 ---------------------------------------------------------------------------
+-- InstanceTimer: runs, raid lockouts and the weekly quest. It keeps them apart
+-- from its own and doesn't save them.
+---------------------------------------------------------------------------
+local function LinkInstances()
+    if not (data.instances and InstanceTimer_SetOtherAccounts) or Off("instances") then return end
+    InstanceTimer_SetOtherAccounts(data.instances)
+end
+
+---------------------------------------------------------------------------
 -- Start
 ---------------------------------------------------------------------------
 -- { accounts, characters, saved, prices }, or a text that says why there's nothing
@@ -287,13 +298,18 @@ end
 
 local function Start()
     data = FindData()
+    ns.owners = {} -- character -> account, for the gold plugin
+    for account, block in pairs(ns.data) do
+        for name in pairs(block.mine) do ns.owners[name] = account end
+    end
     if not data then
         ns.Report()
         return
     end
     ns.data = {} -- the rest is for the other accounts
     report.characters = CountCharacters()
-    for _, link in ipairs({ LinkBagSync, LinkSyndicator, LinkMail }) do
+    ns.others = { bagsync = data.bagsync, syndicator = data.syndicator }
+    for _, link in ipairs({ LinkBagSync, LinkSyndicator, LinkMail, LinkInstances }) do
         xpcall(link, CallErrorHandler or print)
     end
     if Auctionator and Auctionator.API and Auctionator.API.v1.RegisterForDBUpdate then
@@ -318,6 +334,7 @@ ev:SetScript("OnEvent", function()
     for _, name in ipairs({ "units", "characters", "off" }) do db[name] = db[name] or {} end
     Start()
     ns.UpdateButton()
+    ns.UpdateGold()
     if db.reopen then C_Timer.After(1, ns.Reopen) end
     if db.link then ns.ReportLink() end
 end)
@@ -349,6 +366,6 @@ SlashCmdList.ACCOUNTLINK = function(msg)
     elseif msg == "button" then
         ns.ToggleButton()
     else
-        Print("/alink (status) | copy (another character's settings) | addons (compare them) | computers (share between them) | undo | button (minimap) | quiet | prices | bagsync | baganator | mail (turn each on or off)")
+        Print("/alink (status) | copy (another character's settings) | addons (compare them) | computers (share between them) | undo | button (minimap) | quiet | prices | bagsync | baganator | mail | instances (turn each on or off)")
     end
 end

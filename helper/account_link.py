@@ -26,7 +26,7 @@ from pathlib import Path
 
 ADDON_DIR = Path(__file__).resolve().parent.parent       # .../Interface/AddOns/AccountLink
 GAME = ADDON_DIR.parent.parent.parent                     # .../World of Warcraft/_forever_
-WATCHED = ("Auctionator", "ForeverMail", "BagSync", "Syndicator", "AccountLink")
+WATCHED = ("Auctionator", "ForeverMail", "BagSync", "Syndicator", "InstanceTimer", "AccountLink")
 PRICE_VERSION = 8          # Auctionator's VERSION_KEY_SERIALIZED
 SYNDICATOR_VERSION = 2
 PART_SIZE = 5000           # items per packed block
@@ -500,6 +500,16 @@ def mail_characters(account, saved, accounts):
     return {n: info.get(n) or {} for n in names if isinstance(n, bytes) and owner(n, accounts) is account}
 
 
+def instance_data(account, saved, accounts):
+    """InstanceTimer's runs, characters and weekly quest. It never saves another account's."""
+    db = saved.vars.get(b"InstanceTimerDB")
+    if db is None:
+        return {}
+    items = need(db, Table, "InstanceTimer data").items
+    return {key: items[key] for key in (b"chars", b"runs", b"weekly")
+            if key in items and isinstance(items[key][0], Table)}
+
+
 def last_scan(saved):
     db = saved.vars.get(b"AccountLinkDB")
     value = db.get(b"scanned") if isinstance(db, Table) else 0
@@ -513,6 +523,7 @@ def table(entries):
 READERS = {
     "Auctionator": lambda account, saved, accounts: load_prices(saved.vars),
     "BagSync": bagsync_units, "Syndicator": syndicator_characters, "ForeverMail": mail_characters,
+    "InstanceTimer": instance_data,
 }
 
 
@@ -585,6 +596,16 @@ def build(accounts):
                     out.append((name, lua({b"ruleset": where, b"info": entry} if where else {b"info": entry})))
             fields.append((b"mail", table(out)))
             note.append("%d for ForeverMail" % len(out))
+        if "InstanceTimer" not in errors:
+            out, count = [], 0
+            for other in others:
+                found = offers[other, "InstanceTimer"]
+                if found:
+                    out.append((other.name.encode("utf-8"), table(
+                        (key, saved[other, "InstanceTimer"].slice(entry)) for key, entry in sorted(found.items()))))
+                    count += len(found[b"runs"][0].items) if b"runs" in found else 0
+            fields.append((b"instances", table(out)))
+            note.append("%d runs for InstanceTimer" % count)
         blocks.append((target.name.encode("utf-8"), table(fields)))
         notes.append("%s gets %s" % (target.name, ", ".join(note)))
 

@@ -54,6 +54,7 @@ AccountLinkDB = { units = { ["Forever PvE"] = { ["Gone Girl"] = true } } }
 local function load()
     local ns = {}
     ns.UpdateButton = function() end
+    ns.UpdateGold = function() end
     for i = 1, 2 do assert(loadfile(arg[i]))("AccountLink", ns) end
     assert(type(ns.Status()) == "string")
     start()

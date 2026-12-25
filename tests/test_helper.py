@@ -131,6 +131,20 @@ class HelperTest(GameFolder):
         al.update()
         self.assertEqual(stamp, (self.addon / "Data.lua").stat().st_mtime_ns)
 
+    def test_instance_timer(self):
+        self.save("2#1", "InstanceTimer", b'InstanceTimerDB = {\r\n["runs"] = {\r\n{\r\n["id"] = 1,\r\n["key"] = "34",\r\n},\r\n},\r\n'
+                  b'["chars"] = {\r\n["Player-1"] = {\r\n["name"] = "Cat",\r\n},\r\n},\r\n["locked"] = true,\r\n}\r\n')
+        data = self.result()
+        theirs = data[b"ONE"][b"instances"]
+        self.assertEqual(set(theirs), {b"2#1"})
+        self.assertEqual(set(theirs[b"2#1"]), {b"runs", b"chars"})      # its settings stay out
+        self.assertEqual(theirs[b"2#1"][b"chars"][b"Player-1"][b"name"], b"Cat")
+        self.assertFalse(data[b"2#1"][b"instances"])
+        self.save("2#1", "InstanceTimer", b'InstanceTimerDB = 5\r\n')
+        data = self.result()                                            # a format it doesn't know
+        self.assertNotIn(b"instances", data[b"ONE"])
+        self.assertIn(b"bagsync", data[b"ONE"])
+
     def test_third_account_joins(self):
         self.account("THREE", ["Eve-Elf"])
         self.save("THREE", "BagSync", bagsync(b"Forever Hardcore", {"Eve Elf": 5}))

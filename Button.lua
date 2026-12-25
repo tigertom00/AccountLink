@@ -30,6 +30,8 @@ local function ShowMenu(owner)
     end)
 end
 
+ns.ShowMenu = ShowMenu
+
 local function FillTooltip(tt)
     tt:AddLine("AccountLink")
     local s = ns.Status()

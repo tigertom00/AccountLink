@@ -8,6 +8,7 @@ Play on more than one account? AccountLink shares addon data between all the acc
 | Baganator (Syndicator) | Items and gold of your characters on the other accounts |
 | BagSync | The same, for BagSync |
 | ForeverMail | Those characters in **My Characters** and as suggestions while you type |
+| [InstanceTimer](https://github.com/tigertom00/InstanceTimer) | Their dungeon and raid runs, raid lockouts and weekly quest |
 
 Use any of them; the ones you don't have are skipped. It works with any number of accounts, also when they're online at the same time.
 
@@ -38,6 +39,8 @@ On Windows and Linux the helper starts with your computer from then on. A new ac
 
 There's a minimap button and a plugin for Titan Panel (and other LibDataBroker displays). Left-click copies settings, right-click has the options, and hovering shows how fresh the other accounts' data is.
 
+A second Titan plugin, **AccountLink Gold**, shows your character's gold. Hover it for the gold of all your characters on all accounts, with a total for each account and for everything, and what you earned or lost this session and per hour. A session starts when you log in, and `/reload` doesn't end it. It needs Baganator (Syndicator) or BagSync, which record the gold. A character appears after logging in on it once with one of those.
+
 The game only saves and reads addon data on logout, login and `/reload`. So after a scan, or after moving items:
 
 1. `/reload` or log out on the account where you did it
@@ -53,7 +56,7 @@ The game only saves and reads addon data on logout, login and `/reload`. So afte
 | `/alink computers` | Share settings with your other computers |
 | `/alink button` | Hide or show the minimap button |
 | `/alink quiet` | Turn the message at login off or on |
-| `/alink prices`, `bagsync`, `baganator` or `mail` | Turn that part off or on for this account |
+| `/alink prices`, `bagsync`, `baganator`, `mail` or `instances` | Turn that part off or on for this account |
 
 ## Copying settings
 
