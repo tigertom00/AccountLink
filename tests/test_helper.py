@@ -145,6 +145,20 @@ class HelperTest(GameFolder):
         self.assertNotIn(b"instances", data[b"ONE"])
         self.assertIn(b"bagsync", data[b"ONE"])
 
+    def test_cooldowns(self):
+        self.save("2#1", "AccountLink", 'AccountLinkDB = {\r\n["scanned"] = 5,\r\n["cooldowns"] = {\r\n["Dän-Druid"] = {\r\n["class"] = "DRUID",\r\n["ready"] = {\r\n["transmute"] = 1798483325,\r\n[11479] = 0,\r\n},\r\n},\r\n["Gone-Girl"] = {\r\n["ready"] = {\r\n},\r\n},\r\n},\r\n}\r\n'.encode())
+        data = self.result()
+        theirs = data[b"ONE"][b"cooldowns"][b"2#1"]
+        self.assertEqual(set(theirs), {"Dän-Druid".encode()})             # not the deleted one
+        self.assertEqual(theirs["Dän-Druid".encode()][b"ready"], {b"transmute": 1798483325, 11479: 0})
+        self.assertFalse(data[b"2#1"][b"cooldowns"])
+
+    @unittest.skipUnless(shutil.which("luajit"), "luajit isn't installed")
+    def test_cooldowns_plugin(self):
+        out = subprocess.run(["luajit", str(REPO / "tests/cooldowns.lua"), str(REPO / "Cooldowns.lua")],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(out.returncode, 0, out.stdout.decode("utf-8", "replace"))
+
     def test_third_account_joins(self):
         self.account("THREE", ["Eve-Elf"])
         self.save("THREE", "BagSync", bagsync(b"Forever Hardcore", {"Eve Elf": 5}))

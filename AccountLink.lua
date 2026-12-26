@@ -12,6 +12,7 @@
 --    bagsync = { [realm] = { [name] = unit } }, syndicator = { [key] = character }
 --    mail = { [name] = { ruleset, info } }
 --    instances = { [account] = { runs, chars, weekly } }
+--    cooldowns = { [account] = { ["First-Last"] = { class, transmute, ready } } }, see Cooldowns.lua
 --  }
 --  A missing section means "couldn't be read": leave what's there alone.
 -------------------------------------------------------------------------------
@@ -24,8 +25,8 @@ local db, data
 local report = {}
 
 local SECTIONS = { prices = "Auctionator prices", bagsync = "BagSync", baganator = "Baganator", mail = "ForeverMail",
-    instances = "InstanceTimer" }
-local SECTION_ORDER = { "prices", "bagsync", "baganator", "mail", "instances" }
+    instances = "InstanceTimer", cooldowns = "Profession cooldowns" }
+local SECTION_ORDER = { "prices", "bagsync", "baganator", "mail", "instances", "cooldowns" }
 ns.SECTIONS, ns.SECTION_ORDER = SECTIONS, SECTION_ORDER
 local function Off(section) return db.off[section] end
 
@@ -308,7 +309,8 @@ local function Start()
     end
     ns.data = {} -- the rest is for the other accounts
     report.characters = CountCharacters()
-    ns.others = { bagsync = data.bagsync, syndicator = data.syndicator }
+    ns.others = { bagsync = data.bagsync, syndicator = data.syndicator,
+        cooldowns = not Off("cooldowns") and data.cooldowns or nil }
     for _, link in ipairs({ LinkBagSync, LinkSyndicator, LinkMail, LinkInstances }) do
         xpcall(link, CallErrorHandler or print)
     end
@@ -366,6 +368,6 @@ SlashCmdList.ACCOUNTLINK = function(msg)
     elseif msg == "button" then
         ns.ToggleButton()
     else
-        Print("/alink (status) | copy (another character's settings) | addons (compare them) | computers (share between them) | undo | button (minimap) | quiet | prices | bagsync | baganator | mail | instances (turn each on or off)")
+        Print("/alink (status) | copy (another character's settings) | addons (compare them) | computers (share between them) | undo | button (minimap) | quiet | prices | bagsync | baganator | mail | instances | cooldowns (turn each on or off)")
     end
 end
