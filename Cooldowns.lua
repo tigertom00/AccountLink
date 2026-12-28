@@ -119,12 +119,12 @@ end
 
 local function Hidden(cooldown) return ns.db.hiddenCooldowns and ns.db.hiddenCooldowns[cooldown] end
 
--- { { name, class, account, mine, me, cooldown, title, left } }: this account's first, then by time left
+-- { { key, name, class, account, mine, me, cooldown, title, left } }: this account's first, then by time left
 function ns.CollectCooldowns()
     local list, owners, now = {}, ns.owners or {}, GetServerTime()
     local function Add(key, c, account, mine)
         for cooldown, at in pairs(c.ready or {}) do
-            list[#list + 1] = { name = key:gsub("-", " "), class = c.class, account = account, mine = mine,
+            list[#list + 1] = { key = key, name = key:gsub("-", " "), class = c.class, account = account, mine = mine,
                 me = key == ns.character, cooldown = cooldown, title = Name(cooldown, c.transmute), left = math.max(at - now, 0) }
         end
     end
@@ -153,6 +153,7 @@ local function Left(seconds)
     if minutes >= 60 then return ("%dh %02dm"):format(math.floor(minutes / 60), minutes % 60) end
     return ("%dm"):format(minutes)
 end
+ns.TimeLeft = Left
 
 local function FillTooltip(tt)
     tt:AddLine("Profession cooldowns")
@@ -185,6 +186,7 @@ local function FillTooltip(tt)
     else
         tt:AddLine(s, 0.6, 0.6, 0.6, true)
     end
+    tt:AddLine("|cffaaaaaaLeft-click: all characters|r")
     tt:AddLine("|cffaaaaaaRight-click: choose which to show|r")
 end
 
@@ -218,9 +220,9 @@ broker = LibStub and LibStub("LibDataBroker-1.1", true) and LibStub("LibDataBrok
     icon = "Interface\\Icons\\Trade_Alchemy",
     OnTooltipShow = FillTooltip,
     OnClick = function(self, button)
-        if button ~= "RightButton" or not ns.db then return end
+        if not ns.db then return end
         GameTooltip:Hide()
-        ShowMenu(self)
+        if button == "RightButton" then ShowMenu(self) else ns.ToggleCharacters() end
     end,
 })
 

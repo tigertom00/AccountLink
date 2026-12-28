@@ -153,6 +153,18 @@ class HelperTest(GameFolder):
         self.assertEqual(theirs["Dän-Druid".encode()][b"ready"], {b"transmute": 1798483325, 11479: 0})
         self.assertFalse(data[b"2#1"][b"cooldowns"])
 
+    def test_rested(self):
+        self.save("2#1", "AccountLink", b'AccountLinkDB = {\r\n["rested"] = {\r\n["Cat-Caster"] = {\r\n["rested"] = 600,\r\n["rank"] = 5,\r\n["resting"] = true,\r\n},\r\n["Gone-Girl"] = {\r\n["rested"] = 1,\r\n},\r\n},\r\n}\r\n')
+        data = self.result()
+        self.assertEqual(data[b"ONE"][b"rested"], {b"2#1": {b"Cat-Caster": {b"rested": 600, b"rank": 5, b"resting": True}}})
+        self.assertFalse(data[b"ONE"][b"cooldowns"])
+        self.assertFalse(data[b"2#1"][b"rested"])
+
+    @unittest.skipUnless(shutil.which("luajit"), "luajit isn't installed")
+    def test_characters_window(self):
+        out = subprocess.run(["luajit", str(REPO / "tests/overview.lua"), str(REPO)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(out.returncode, 0, out.stdout.decode("utf-8", "replace"))
+
     @unittest.skipUnless(shutil.which("luajit"), "luajit isn't installed")
     def test_cooldowns_plugin(self):
         out = subprocess.run(["luajit", str(REPO / "tests/cooldowns.lua"), str(REPO / "Cooldowns.lua")],

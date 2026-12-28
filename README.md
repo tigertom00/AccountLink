@@ -10,6 +10,7 @@ Play on more than one account? AccountLink shares addon data between all the acc
 | ForeverMail | Those characters in **My Characters** and as suggestions while you type |
 | [InstanceTimer](https://github.com/tigertom00/InstanceTimer) | Their dungeon and raid runs, raid lockouts and weekly quest |
 | None needed | Their profession cooldowns: transmutes, Mooncloth, Salt Shaker and Dedicated Study |
+| None needed | Their rested XP, and whether they have the Legacy perk Well Rested |
 
 Use any of them; the ones you don't have are skipped. It works with any number of accounts, also when they're online at the same time.
 
@@ -44,6 +45,12 @@ A second Titan plugin, **AccountLink Gold**, shows your character's gold. Hover 
 
 A third one, **AccountLink Cooldowns**, shows how long until the next profession cooldown is ready. Hover it for each character's, on all accounts. Transmutes that share a cooldown are one line, named after the last one made. Right-click to leave some out, such as the one-hour transmutes. A character appears after logging in on it once, or right away if OneForAll already knows its cooldowns.
 
+**Characters**, from the right-click menu, `/alink chars` or a left-click on the gold or cooldowns plugin, lists everyone on all accounts in one window: level, rested XP, Well Rested, gold, cooldowns, raid lockouts and the weekly quest. Hover a character for the details.
+
+- Rested XP goes on growing while a character is away, so it's worked out from when you left: 5% of a level per 8 hours in an inn or city, a quarter of that outside, up to 150% of a level. Each of the five ranks of Well Rested adds 4% to both, so 180% at most.
+- A character's rested XP and Well Rested appear after logging in on it once. If OneForAll already knows its rested XP, that's there right away; a **?** under Well Rested means it isn't known yet.
+- Raids and the weekly quest need InstanceTimer, and gold needs Baganator or BagSync.
+
 The game only saves and reads addon data on logout, login and `/reload`. So after a scan, or after moving items:
 
 1. `/reload` or log out on the account where you did it
@@ -53,13 +60,14 @@ The game only saves and reads addon data on logout, login and `/reload`. So afte
 | Command | Effect |
 |---|---|
 | `/alink` | Show how fresh the other accounts' data is |
+| `/alink chars` | All characters in one window |
 | `/alink copy` | Copy addon settings, key bindings, macros, options, chat windows and Edit Mode layout from another character |
 | `/alink undo` | Undo the last copy |
 | `/alink addons` | Compare addons with another character's, and turn them on or off |
 | `/alink computers` | Share settings with your other computers |
 | `/alink button` | Hide or show the minimap button |
 | `/alink quiet` | Turn the message at login off or on |
-| `/alink prices`, `bagsync`, `baganator`, `mail`, `instances` or `cooldowns` | Turn that part off or on for this account |
+| `/alink prices`, `bagsync`, `baganator`, `mail`, `instances`, `cooldowns` or `rested` | Turn that part off or on for this account |
 
 ## Copying settings
 

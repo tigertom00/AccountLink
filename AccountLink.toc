@@ -2,7 +2,7 @@
 ## Title: AccountLink
 ## Notes: Brings in auction prices, characters and items from your other WoW accounts
 ## Author: tigertom00
-## Version: 1.7.0
+## Version: 1.8.0
 ## OptionalDeps: Auctionator, BagSync, ForeverMail, InstanceTimer, Syndicator
 ## SavedVariables: AccountLinkDB
 
@@ -14,6 +14,8 @@ AccountLink.lua
 Button.lua
 Gold.lua
 Cooldowns.lua
+Rested.lua
+Overview.lua
 Game.lua
 Copy.lua
 Addons.lua

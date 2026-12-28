@@ -14,6 +14,7 @@ local function ShowMenu(owner)
     local db = ns.db
     MenuUtil.CreateContextMenu(owner, function(_, root)
         root:CreateTitle("AccountLink")
+        root:CreateButton("Characters...", ns.ToggleCharacters)
         root:CreateButton("Copy settings...", ns.ToggleCopy)
         root:CreateButton("Compare addons...", ns.ToggleAddons)
         root:CreateButton("Computers...", ns.ToggleComputers)

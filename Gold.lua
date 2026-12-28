@@ -18,6 +18,8 @@ local function Money(copper)
     return ("|cffeda55f%dc|r"):format(c)
 end
 
+ns.Money = Money
+
 -- { [character] = { name, class, money, account } }, with "First-Last" as in ns.owners.
 -- Characters that aren't in there are deleted, or from the beta.
 function ns.CollectGold()
@@ -140,6 +142,7 @@ local function FillTooltip(tt)
     if not (BagSyncDB or SYNDICATOR_DATA) then
         tt:AddLine("Other characters need Baganator or BagSync, which record their gold.", 0.6, 0.6, 0.6, true)
     end
+    tt:AddLine("|cffaaaaaaLeft-click: all characters|r")
     tt:AddLine("|cffaaaaaaRight-click: AccountLink options|r")
 end
 
@@ -150,9 +153,9 @@ broker = LDB and LDB:NewDataObject("AccountLink Gold", {
     icon = "Interface\\Icons\\INV_Misc_Coin_01",
     OnTooltipShow = FillTooltip,
     OnClick = function(self, button)
-        if button ~= "RightButton" or not ns.db then return end
+        if not ns.db then return end
         GameTooltip:Hide()
-        ns.ShowMenu(self)
+        if button == "RightButton" then ns.ShowMenu(self) else ns.ToggleCharacters() end
     end,
 })
 

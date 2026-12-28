@@ -510,14 +510,18 @@ def instance_data(account, saved, accounts):
             if key in items and isinstance(items[key][0], Table)}
 
 
-def cooldown_data(account, saved, accounts):
-    """The profession cooldowns AccountLink noted for this account's own characters"""
-    db = saved.vars.get(b"AccountLinkDB")
-    found = db.get(b"cooldowns") if isinstance(db, Table) else None
-    if not isinstance(found, Table):
-        return {}
-    return {name: entry for name, entry in found.items.items()
-            if isinstance(name, bytes) and isinstance(entry[0], Table) and text(name) in account.characters}
+NOTED = (b"cooldowns", b"rested")
+
+
+def noted_data(account, saved, accounts):
+    """What AccountLink noted for this account's own characters: profession cooldowns and rested XP"""
+    db, out = saved.vars.get(b"AccountLinkDB"), {}
+    for key in NOTED:
+        found = db.get(key) if isinstance(db, Table) else None
+        out[key] = {name: entry for name, entry in found.items.items()
+                    if isinstance(name, bytes) and isinstance(entry[0], Table) and text(name) in account.characters} \
+            if isinstance(found, Table) else {}
+    return out
 
 
 def last_scan(saved):
@@ -533,7 +537,7 @@ def table(entries):
 READERS = {
     "Auctionator": lambda account, saved, accounts: load_prices(saved.vars),
     "BagSync": bagsync_units, "Syndicator": syndicator_characters, "ForeverMail": mail_characters,
-    "InstanceTimer": instance_data, "AccountLink": cooldown_data,
+    "InstanceTimer": instance_data, "AccountLink": noted_data,
 }
 
 
@@ -616,15 +620,16 @@ def build(accounts):
             fields.append((b"instances", table(out)))
             note.append("%d runs for InstanceTimer" % count)
         if "AccountLink" not in errors:
-            out, count = [], 0
-            for other in others:
-                found = offers[other, "AccountLink"]
-                if found:
-                    out.append((other.name.encode("utf-8"), table(
-                        (name, saved[other, "AccountLink"].slice(entry)) for name, entry in sorted(found.items()))))
-                    count += len(found)
-            fields.append((b"cooldowns", table(out)))
-            note.append("cooldowns of %d characters" % count)
+            for key in NOTED:
+                out, count = [], 0
+                for other in others:
+                    found = offers[other, "AccountLink"][key]
+                    if found:
+                        out.append((other.name.encode("utf-8"), table(
+                            (name, saved[other, "AccountLink"].slice(entry)) for name, entry in sorted(found.items()))))
+                        count += len(found)
+                fields.append((key, table(out)))
+                note.append("%s of %d characters" % ("rested XP" if key == b"rested" else text(key), count))
         blocks.append((target.name.encode("utf-8"), table(fields)))
         notes.append("%s gets %s" % (target.name, ", ".join(note)))
 
