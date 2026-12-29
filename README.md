@@ -1,4 +1,4 @@
-# AccountLink
+# <img src=".github/icon.jpg" width="40" height="40" align="top" alt=""> AccountLink
 
 Play on more than one account? AccountLink shares addon data between all the accounts you use on the same computer, and copies settings between computers, for **World of Warcraft: Forever** (interface `16001`).
 
