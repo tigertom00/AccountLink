@@ -4,7 +4,7 @@
 -------------------------------------------------------------------------------
 local _, ns = ...
 
-local ICON = "Interface\\Icons\\INV_Misc_GroupNeedMore"
+local ICON = "Interface\\AddOns\\AccountLink\\media\\icon"
 
 local function ShowMenu(owner)
     if not (MenuUtil and MenuUtil.CreateContextMenu) then

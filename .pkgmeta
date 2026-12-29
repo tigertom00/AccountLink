@@ -2,3 +2,5 @@ package-as: AccountLink
 
 ignore:
   - tests
+  - media/icon.svg
+  - media/icon.png
